@@ -1,3 +1,11 @@
+import {fakeMailSchema,registerFakeMail} from './fake-mail.js';
+import {registerBillingSchedule} from './billing-schedule.js';
+import {invoiceLifecycleSchema,registerInvoiceLifecycle,snapshotLegacyInvoices} from './invoice-lifecycle.js';
+import {registerInvoicePdf} from './invoice-pdf.js';
+import {tariffSchema,seedRates,registerTariffs,priceSessions,TariffError} from './tariffs.js';
+import {therapyTypes,defaultTherapyType,positionModes} from './tariff-types.js';
+import {isDraftInvoice,invoicedSessionIds,draftSessionIds,isDocumentedSession,sessionDurations,defaultSessionDuration,sessionStart} from './invoice-units.js';
+import {bankingSchema,normalizeIban,validIban,registerBanking} from './banking.js';
 import {questionnaireSchema, migrateLegacyQuestionnaires, registerPublicQuestionnaires, registerPrivateQuestionnaires} from './questionnaires.js';
 import express from 'express';
 import {DatabaseSync} from 'node:sqlite';
@@ -32,7 +40,14 @@ function database(id) {
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE IF NOT EXISTS shipments (appointment TEXT PRIMARY KEY, status TEXT);
     ${questionnaireSchema}
+    ${bankingSchema}
+    ${tariffSchema}
+    ${invoiceLifecycleSchema}
+    ${fakeMailSchema}
     `);
+    db.exec(`UPDATE records SET body=json_remove(body,'$.appointmentId')
+      WHERE type='findings' AND json_extract(body,'$.kind')='session' AND json_type(body,'$.appointmentId') IS NOT NULL`);
+    seedRates(db);
     migrateLegacyQuestionnaires(db);
     pools.set(id,db);
   }
@@ -159,9 +174,16 @@ app.use('/api',(req,res,next)=>{
   if(!req.account) return res.status(401).json({error:'Bitte melde dich an.'});
   req.db=database(req.account.id);
   if(!req.account.hash) updateDemoTimeline(req.db);
+  snapshotLegacyInvoices(req,{get,records,setting,set});
   next();
 });
 registerPrivateQuestionnaires(app,registry,(db,id)=>get(db,'patients',id),publicUrl);
+registerBanking(app,records);
+registerTariffs(app,get,berlin);
+registerBillingSchedule(app,{records,setting,set,today:berlin,timestamp:berlinTimestamp});
+registerInvoicePdf(app,{get,setting,set});
+registerFakeMail(app,{get,setting});
+registerInvoiceLifecycle(app,{get,save,records,setting,today:berlin});
 const googleEnabled = Boolean(publicUrl && process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 const localTessdata=join(base,'tessdata');
 const tessdata=process.env.OCR_TESSDATA_DIR || (existsSync(localTessdata)?localTessdata:undefined);
@@ -183,36 +205,100 @@ app.get('/api/data',(req,res)=>{
   data.settings={ocrEnabled:!!ocrLanguages,googleEnabled:googleEnabled&&!!req.account.hash,googleConnected:!!setting(req.db,'google'),smsEnabled:smsEnabled&&!!req.account.hash,smsActive:setting(req.db,'sms')==='on'};
   res.json(data);
 });
-const fields={patients:['name','email','phone','birth','sms'],appointments:['patient','date','time','title','duration','status','sms','notes'],findings:['patient','title','date','notes'],invoices:['patient','title','date','amount','status']};
+const fields={patients:['name','email','phone','birth','sms','iban','street','postcode','city','country'],appointments:['patient','date','time','title','duration','status','sms','notes'],findings:['patient','title','date','notes'],invoices:['patient','title','date','amount','status']};
 app.post('/api/records/:type',(req,res)=>{
   const {type}=req.params;
   if(!sections.includes(type)) return res.sendStatus(404);
   const old=req.body.id ? get(req.db,type,String(req.body.id)) : null;
   if(req.body.id && !old) return res.sendStatus(404);
+  if(type==='invoices'&&old&&!isDraftInvoice(old))return res.status(409).json({error:'Ausgestellte Rechnungen können nicht bearbeitet werden.'});
   const record={id:old?.id||randomUUID()};
+  const addressLimits={street:160,postcode:20,city:100,country:100};
   for(const field of fields[type]) {
-    const value=field==='notes' ? req.body[field]??old?.notes : req.body[field];
-    record[field]=field==='sms'?value===true: ['amount','duration'].includes(field)?Number(value):String(value??'').trim().slice(0,20000);
+    const value=(['notes','iban'].includes(field)||Object.hasOwn(addressLimits,field))?req.body[field]??old?.[field]:req.body[field];
+    record[field]=field==='sms'?value===true: ['amount','duration'].includes(field)?Number(value):String(value??'').trim().slice(0,addressLimits[field]??20000);
   }
   if(type==='findings'){
     if(old?.created||!old)record.created=old?.created??Date.now();
     const kind=old?old.kind:req.body.kind;
     if(['session','anamnesis','diagnosis'].includes(kind)) record.kind=kind;
+    if(kind==='session'){
+      const start=!old&&sessionStart();
+      if(start&&!record.date)record.date=start.date;
+      const time=req.body.time??old?.time??(start?start.time:'');
+      if(typeof time!=='string'||(time&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(time))||(!old&&!time)){
+        return res.status(400).json({error:'Bitte eine gültige Uhrzeit angeben.'});
+      }
+      if(time)record.time=time;
+      if(old?.planned){
+        if(req.body.complete===true&&record.date>berlin())return res.status(422).json({error:'Eine zukünftige Sitzung kann noch nicht dokumentiert werden.'});
+        if(req.body.complete!==true)record.planned=true;
+      }
+      if(old?.title)record.title=old.title;
+      else delete record.title;
+      const input=req.body.duration??old?.duration??(old?undefined:defaultSessionDuration);
+      const duration=input===undefined?undefined:Number(input);
+      if(duration!==undefined&&!sessionDurations.includes(duration))return res.status(400).json({error:'Bitte eine Sitzungsdauer von 15, 30, 45, 50 oder 60 Minuten wählen.'});
+      if(duration!==undefined)record.duration=duration;
+      const therapy=req.body.therapy??old?.therapy??defaultTherapyType;
+      if(!Object.hasOwn(therapyTypes,therapy))return res.status(400).json({error:'Bitte eine gültige Therapieart auswählen.'});
+      record.therapy=therapy;
+    }
     if(kind==='diagnosis'&&!record.notes) return res.status(400).json({error:'Bitte trage deine Dokumentation ein.'});
   }
+  if(type==='appointments'||record.kind==='session')record.houseVisit=(req.body.houseVisit??old?.houseVisit)===true;
   if(type==='patients'){
+    record.iban=normalizeIban(record.iban);
+    if(record.iban&&!validIban(record.iban))return res.status(400).json({error:'Bitte eine gültige Patienten-IBAN eingeben.'});
     if(!record.name || record.name.length>150 || (record.sms && !/^\+[1-9]\d{6,14}$/.test(record.phone))) return res.status(400).json({error:'Bitte Name und bei SMS-Einwilligung eine internationale Rufnummer angeben.'});
     record.date=old?.date||berlin();
   } else {
-    if(!record.title || !get(req.db,'patients',record.patient) || !/^\d{4}-\d{2}-\d{2}$/.test(record.date) || isNaN(Date.parse(record.date)) || new Date(record.date).toISOString().slice(0,10)!==record.date) return res.status(400).json({error:'Titel, Patient und gültiges Datum sind erforderlich.'});
+    if((record.kind!=='session'&&!record.title) || !get(req.db,'patients',record.patient) || !/^\d{4}-\d{2}-\d{2}$/.test(record.date) || isNaN(Date.parse(record.date)) || new Date(record.date).toISOString().slice(0,10)!==record.date) return res.status(400).json({error:'Titel, Patient und gültiges Datum sind erforderlich.'});
   }
   if(type==='appointments' && (!/^([01]\d|2[0-3]):[0-5]\d$/.test(record.time) || !Number.isInteger(record.duration) || record.duration<5 || record.duration>480 || !['Bestätigt','Ausstehend','Abgesagt'].includes(record.status))) return res.status(400).json({error:'Uhrzeit, Dauer oder Status sind ungültig.'});
   if(type==='invoices'){
-    if(!Number.isFinite(record.amount)|| record.amount<=0 || record.amount>1000000 || !['Offen','Bezahlt','Storniert'].includes(record.status)) return res.status(400).json({error:'Betrag oder Rechnungsstatus ungültig.'});
-    record.amount=Math.round(record.amount*100)/100;
-    const seq=Number(setting(req.db,'invoice-seq')||records(req.db,'invoices').length)+1;
-    record.number=old?.number||'RE-'+String(seq).padStart(3,'0');
-    if(!old) set(req.db,'invoice-seq',String(seq));
+    const mode=req.body.positionMode??old?.positionMode??'grouped';
+    if(!Object.hasOwn(positionModes,mode)||record.status!=='Entwurf')return res.status(400).json({error:'Bitte als Entwurf speichern und anschließend ausstellen.'});
+    record.positionMode=mode;
+    const sessionIds=req.body.sessionIds??old?.sessionIds??[];
+    if(!Array.isArray(sessionIds)||sessionIds.some(id=>typeof id!=='string')||new Set(sessionIds).size!==sessionIds.length) return res.status(400).json({error:'Ungültige Sitzungsauswahl.'});
+    record.sessionIds=sessionIds;
+    req.db.exec('BEGIN IMMEDIATE');
+    try{
+      const current=old&&get(req.db,type,old.id);
+      if(old&&!current){req.db.exec('ROLLBACK');return res.sendStatus(404);}
+      if(current&&!isDraftInvoice(current)){
+        req.db.exec('ROLLBACK');
+        return res.status(409).json({error:'Ausgestellte Rechnungen können nicht bearbeitet werden.'});
+      }
+      const currentDate=berlin();
+      const sessions=sessionIds.map(id=>get(req.db,'findings',id));
+      if(sessions.some(session=>!isDocumentedSession(session,record.patient,currentDate))){
+        req.db.exec('ROLLBACK');
+        return res.status(400).json({error:'Bitte nur dokumentierte Sitzungen dieses Patienten auswählen.'});
+      }
+      const billed=invoicedSessionIds(records(req.db,'invoices'),record.patient);
+      if(sessionIds.some(id=>billed.has(id))){
+        req.db.exec('ROLLBACK');
+        return res.status(409).json({error:'Mindestens eine Sitzung wurde bereits verrechnet.'});
+      }
+      if(sessionIds.length){
+        const priced=priceSessions(req.db,sessions);
+        record.positions=priced.positions;
+        record.amount=priced.totalCents/100;
+      }else if(!old||old.sessionIds?.length){
+        throw new TariffError('Bitte mindestens eine Sitzung auswählen.');
+      }
+      if(!Number.isFinite(record.amount)||record.amount<=0||record.amount>1000000)throw new TariffError('Der Rechnungsbetrag ist ungültig.');
+      record.amount=Math.round(record.amount*100)/100;
+      save(req.db,type,record);
+      req.db.exec('COMMIT');
+      return res.json(record);
+    }catch(error){
+      req.db.exec('ROLLBACK');
+      if(error instanceof TariffError)return res.status(422).json({error:error.message});
+      throw error;
+    }
   }
   if(type==='appointments'&&!old&&req.body.quickBooking===true){
     const from=berlinTimestamp(record.date,record.time);
@@ -241,9 +327,29 @@ app.delete('/api/records/:type/:id',(req,res)=>{
   const {type,id}=req.params;
   if(!sections.includes(type)||!get(req.db,type,id)) return res.sendStatus(404);
   if(type==='patients'&&sections.slice(1).some(group=>records(req.db,group).some(item=>item.patient===id))) return res.status(409).json({error:'In dieser Patientenakte sind noch Einträge vorhanden.'});
-  req.db.exec('BEGIN');
+  req.db.exec('BEGIN IMMEDIATE');
   try{
+    if(type==='invoices'){
+      const invoice=get(req.db,type,id);
+      if(!invoice||!isDraftInvoice(invoice)){
+        req.db.exec('ROLLBACK');
+        return invoice?res.status(409).json({error:'Ausgestellte Rechnungen können nicht gelöscht werden.'}):res.sendStatus(404);
+      }
+    }
+    if(type==='findings'){
+      const entry=get(req.db,type,id);
+      if(entry?.kind==='session'){
+        const invoices=records(req.db,'invoices');
+        const billed=invoicedSessionIds(invoices,entry.patient).has(id);
+        const inDraft=draftSessionIds(invoices,entry.patient).has(id);
+        if(billed||inDraft){
+          req.db.exec('ROLLBACK');
+          return res.status(409).json({error:billed?'Diese Sitzung ist bereits verrechnet.':'Entferne die Sitzung zuerst aus dem Rechnungsentwurf.'});
+        }
+      }
+    }
     req.db.prepare('DELETE FROM records WHERE type=? AND id=?').run(type,id);
+    if(type==='invoices')req.db.prepare('DELETE FROM bank_prepayments WHERE invoice=?').run(id);
     if(type==='patients'){
       req.db.prepare('DELETE FROM photos WHERE patient=?').run(id);
       req.db.prepare('DELETE FROM questionnaire_responses WHERE patient=?').run(id);
@@ -450,6 +556,7 @@ if(existsSync('dist/index.html')){
 }
 app.use((error,req,res,next)=>{
   if(res.headersSent) return next(error);
+  if(error.type==='entity.too.large'&&req.path.startsWith('/api/banking/')) return res.status(413).json({error:'Die CSV-Datei darf höchstens 5 MB groß sein.'});
   if(error.type==='entity.too.large') return res.status(413).json({error:'Die Datei ist zu groß. Scanbilder dürfen bis zu 7 MB groß sein.'});
   if(error.status===400) return res.status(400).json({error:'Ungültige Anfrage.'});
   res.status(500).json({error:'Die Anfrage konnte nicht abgeschlossen werden.'});

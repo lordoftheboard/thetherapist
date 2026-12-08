@@ -61,3 +61,13 @@ Im Verlauf der Patientenakte kann die Praxis den Fragebogen selbst ausfüllen od
 Für Patienten außerhalb des Cloud-Arbeitsbereichs wird eine erreichbare HTTPS-Installation benötigt. Die private Cloud-Vorschau ist zum Testen vorgesehen.
 
 Beim Speichern wird eine gezeichnete Unterschrift verlangt. Die Anwendung erzeugt lokal eine Kurzfassung mit beantworteten Fragen und eine Langfassung mit allen Fragen als PDF. Beide enthalten die Unterschrift und gegebenenfalls markierte Körperbilder. Gleichzeitig wird eine Anamnese mit den Antworten im Verlauf angelegt. Die PDFs und einzelnen Schmerzbild-Dateien erscheinen direkt am Anamnese-Eintrag sowie in der Sidebar unter **Sitzungsfotos**.
+
+## Praxiskonten, CSV-Import und Ausstände
+
+Unter **Einstellungen → Praxiskonten** wird je Konto die eigene IBAN und das Bankprofil hinterlegt. In der Patientenakte kann eine Patienten-IBAN gespeichert werden. Der CSV-Import unterstützt übliche Bezeichnungen für Buchungstag, Betrag bzw. Soll/Haben, Währung, Buchungstext, Gegenkonto und Transaktions-ID. Er erkennt Semikolon, Komma und Tabulator. BAWAG-Importe berücksichtigen zusätzlich Kontonummern im Buchungstext. Wenn vorhanden, wird eine Gegenkonto-Spalte bevorzugt. Eine eindeutige Rechnungsnummer im Text kann bei fehlendem Gegenkonto zur Zuordnung dienen. Unklare Zuordnungen bleiben in den Einstellungen einsehbar.
+
+Buchungen werden pro Praxiskonto anhand ihrer Bank-Transaktions-ID dedupliziert. Fehlt diese, vergleicht der Import die normalisierten Buchungsdaten und die Anzahl gleichlautender Zeilen. Mehrere identische Buchungen innerhalb derselben Datei bleiben erhalten. Separate Buchungen, die über unterschiedliche Dateien hinweg identisch aussehen und keine Bank-ID haben, lassen sich nur anhand ihrer Häufigkeit im Export unterscheiden.
+
+Im Dashboard zählen offene Restbeträge aus gestellten Rechnungen. Entwürfe und stornierte Rechnungen bleiben außen vor. Zugeordnete EUR-Gutschriften mit Rechnungsnummer gehen auf die betreffende Rechnung. Ohne Referenz werden sie ab Rechnungsdatum auf die ältesten gestellten Rechnungen angerechnet. Manuell als bezahlt markierte Rechnungen tragen keinen Ausstand bei. Die Detailseite zeigt auch nicht angerechnete und negative Buchungen des Patienten. Die App importiert Dateien lokal auf dem App-Server und verbindet sich dabei mit keiner Bank.
+
+Gutschriften vor dem Datum der ersten gestellten Rechnung erscheinen bereits unter den zugeordneten Buchungen. Wenn es sich tatsächlich um eine Vorauszahlung handelt, kann die Praxis dort eine offene Rechnung auswählen oder eine solche Zuordnung wieder lösen.

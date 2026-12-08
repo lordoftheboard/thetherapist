@@ -1,3 +1,4 @@
+import {profileFields,isProfileQuestion,questionnaireDate} from '../questionnaire-profile.js';
 import React,{useEffect,useRef,useState} from 'react';
 import {ArrowDown,ArrowUp,Copy,Link2,Plus,Trash2,Upload} from 'lucide-react';
 
@@ -87,7 +88,7 @@ export function QuestionnaireBuilder({api}){
         </div>
       </section>
       {preview?<section className="panel questionnaireSettings"><h2>{form.title}</h2><QuestionnaireForm template={form} preview/></section>:<section className="panel">
-        <div className="panelHead"><h2>Fragen <span className="count">{form.questions.length}</span></h2><button className="outline" type="button" disabled={busy||form.questions.length>=100} onClick={addQuestion}><Plus size={16}/> Frage hinzufügen</button></div>
+        <div className="panelHead"><div><h2>Weitere Fragen <span className="count">{form.questions.length}</span></h2><p>Persönliche Angaben stehen automatisch als Pflichtfelder am Anfang.</p></div><button className="outline" type="button" disabled={busy||form.questions.length>=100} onClick={addQuestion}><Plus size={16}/> Frage hinzufügen</button></div>
         <ol className="definitionList">{form.questions.map((question,index)=><li key={question.id}>
           <div className="definitionRow">
             <button type="button" className="definitionToggle" aria-expanded={expanded===question.id} onClick={()=>setExpanded(expanded===question.id?null:question.id)}>
@@ -170,7 +171,7 @@ function SignaturePad({strokes,onChange,disabled=false,readOnly=false}){
 }
 
 function QuestionnaireForm({template,onSubmit,preview=false}){
-  const [answers,setAnswers]=useState({}), [signature,setSignature]=useState([]), [busy,setBusy]=useState(false), [error,setError]=useState('');
+  const [answers,setAnswers]=useState(()=>template.initialAnswers||{}), [signature,setSignature]=useState([]), [busy,setBusy]=useState(false), [error,setError]=useState('');
   function change(id,value){setAnswers(previous=>({...previous,[id]:value}));}
   async function submit(event){
     event.preventDefault();
@@ -185,7 +186,17 @@ function QuestionnaireForm({template,onSubmit,preview=false}){
   return <form className="questionnaireForm" onSubmit={submit}>
     {template.introduction&&<p>{template.introduction}</p>}
     <fieldset disabled={busy} className="questionnaireQuestions">
-    {template.questions.map(question=>{
+      <fieldset className="questionnaireQuestion">
+        <legend>Persönliche Angaben <span>(Pflichtfelder)</span></legend>
+        <div className="formGrid recordForm">
+          {profileFields.map(field=><label key={field.id}>{field.label}
+            <input type={field.input} autoComplete={field.autoComplete} required
+              maxLength={field.input==='date'?undefined:field.maxLength} max={field.input==='date'?questionnaireDate():undefined}
+              value={answers[field.id]||''} onChange={event=>change(field.id,event.target.value)}/>
+          </label>)}
+        </div>
+      </fieldset>
+    {template.questions.filter(question=>!isProfileQuestion(question)).map(question=>{
       const value=Object.hasOwn(answers,question.id)?answers[question.id]:undefined;
       return <fieldset key={question.id} className="questionnaireQuestion">
         <legend>{question.label||'Neue Frage'}{question.required&&<span> (Pflichtfeld)</span>}</legend>
@@ -258,7 +269,7 @@ export function PatientQuestionnaires({patient,api,Dialog,onRefresh,children}){
   },[endpoint,api,onRefresh]);
   async function begin(){
     setBusy(true);setError('');setMessage('');
-    try{setForm(await api('questionnaire-template'));}
+    try{setForm(await api('patients/'+patient.id+'/questionnaire-form'));}
     catch(cause){setError(cause.message);}
     finally{setBusy(false);}
   }
@@ -274,8 +285,8 @@ export function PatientQuestionnaires({patient,api,Dialog,onRefresh,children}){
   }
   async function submit(answers,signature){
     const result=await api(endpoint,'POST',{version:form.version,answers,signature});
-    setResponses(previous=>[{...result,source:'practice',template:form,answers,signature},...previous]);
-    setForm(null);setMessage('Fragebogen als Anamnese in der Patientenakte gespeichert.');
+    setResponses(previous=>[{...result,source:'practice',signature},...previous.filter(item=>item.id!==result.id)]);
+    setForm(null);setMessage('Fragebogen und Patientenstammdaten gespeichert.');
     try{await onRefresh();}catch(cause){setError('Der Fragebogen ist gespeichert. Die Akte konnte nicht aktualisiert werden: '+cause.message);}
   }
   const actions=<>
@@ -291,7 +302,7 @@ export function PatientQuestionnaires({patient,api,Dialog,onRefresh,children}){
           catch{setMessage('Markiere den Link und kopiere ihn manuell.');}
         }}><Copy size={15}/> Kopieren</button>
         <a className="outline small" href={invite.url} target="_blank" rel="noreferrer">Fragebogen öffnen</a>
-        <p>Einmal verwendbar · gültig bis {timeLabel(invite.expires)}</p>
+        <p>Persönlicher Link · einmal verwendbar · gültig bis {timeLabel(invite.expires)}</p>
       </div>}
     </div>;
   return <>
@@ -324,7 +335,7 @@ export function PublicQuestionnaire({token,api,Brand}){
   return <main className="publicQuestionnaire">
     <Brand/>
     <section className="panel questionnaireSettings">
-      {done?<><h1>Fragebogen abgegeben</h1><p>Deine Antworten wurden der Patientenakte zugeordnet.</p></>:<>
+      {done?<><h1>Fragebogen abgegeben</h1><p>Deine Antworten wurden gespeichert und deine Stammdaten aktualisiert.</p></>:<>
         <h1>{template?.title||'Anamnese-Fragebogen'}</h1>
         <Feedback error={error}/>
         {template?<QuestionnaireForm template={template} onSubmit={async (answers,signature)=>{

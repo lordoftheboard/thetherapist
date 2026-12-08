@@ -6,10 +6,6 @@ export const defaultQuestionnaire={
   title:'Anamnese-Fragebogen – Physiotherapie',
   introduction:'Bitte beantworte die Fragen, die auf dich zutreffen. Du kannst mehrere Beschwerdestellen markieren.',
   questions:[
-    text('name','Name'),
-    text('address','Adresse'),
-    text('phone','Telefonnummer'),
-    text('email','E-Mail-Adresse'),
     text('age','Alter'),
     text('doctor','Überweisende Ärztin oder überweisender Arzt'),
     text('occupation','Beruf'),

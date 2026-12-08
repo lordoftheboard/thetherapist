@@ -1,3 +1,4 @@
+import {profileFields,isProfileQuestion,legacyProfileKey,questionnaireDate} from './questionnaire-profile.js';
 import {createHash, randomBytes, randomUUID} from 'node:crypto';
 import {defaultQuestionnaire} from './questionnaire-default.js';
 import {buildQuestionnaireAttachments, documentedAnswers} from './questionnaire-pdf.js';
@@ -13,7 +14,12 @@ export const questionnaireSchema=`
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const imageId=/^[a-f0-9]{64}$/;
 const questionId=/^[a-zA-Z0-9-]{1,80}$/;
-const templateFor=db=>JSON.parse(db.prepare('SELECT body FROM questionnaire_templates WHERE id=1').get()?.body||'null')||defaultQuestionnaire;
+const customTemplate=({version,title,introduction,questions})=>({version,title,introduction,questions:questions.filter(question=>!isProfileQuestion(question))});
+const templateFor=db=>customTemplate(JSON.parse(db.prepare('SELECT body FROM questionnaire_templates WHERE id=1').get()?.body||'null')||defaultQuestionnaire);
+function completeTemplate(template){
+  const custom=customTemplate(template);
+  return {...custom,questions:[...profileFields,...custom.questions]};
+}
 const readImage=(db,id)=>db.prepare('SELECT mime,bytes FROM questionnaire_images WHERE id=?').get(id);
 const invalid=message=>{throw new Error(message);};
 const validate=(res,fn)=>{
@@ -25,10 +31,10 @@ const validate=(res,fn)=>{
 };
 function normalizeTemplate(db,input){
   const title=String(input?.title||'').trim();
-  if(!title||title.length>160||!Array.isArray(input.questions)||!input.questions.length||input.questions.length>100)invalid('Bitte Titel und 1 bis 100 Fragen angeben.');
+  if(!title||title.length>160||!Array.isArray(input.questions)||input.questions.length>100)invalid('Bitte einen Titel und höchstens 100 zusätzliche Fragen angeben.');
   const ids=new Set(), uploads=new Map();
   let totalImageBytes=0;
-  const questions=input.questions.map(question=>{
+  const questions=input.questions.filter(question=>!question||!isProfileQuestion(question)).map(question=>{
     if(!question||typeof question.id!=='string'||!questionId.test(question.id)||ids.has(question.id))invalid('Eine Frage hat eine ungültige Kennung.');
     ids.add(question.id);
     const label=String(question.label||'').trim(), type=question.type;
@@ -118,18 +124,71 @@ function signatureFor(value){
   if(!hasLine)invalid('Bitte zeichne deine Unterschrift in das Feld.');
   return value.map(stroke=>stroke.map(({x,y})=>({x,y})));
 }
-function submissionFor(template,body){
+function latestAnswers(db,patient,template,fallback={}){
+  const stored=db.prepare('SELECT body FROM questionnaire_responses WHERE patient=? ORDER BY rowid DESC LIMIT 1').get(patient);
+  const previous=stored?JSON.parse(stored.body):null;
+  const values=previous?.answers||{};
+  const legacy={};
+  for(const question of previous?.template.questions||[]){
+    const key=legacyProfileKey(question);
+    if(key&&typeof values[question.id]==='string')legacy[key]=values[question.id];
+  }
+  if(legacy.address&&!legacy.street){
+    const [street,locality,country]=legacy.address.split(/[,\n]+/).map(part=>part.trim()).filter(Boolean);
+    const postal=locality?.match(/^([A-Za-z0-9-]+)\s+(.+)$/);
+    if(locality&&postal)Object.assign(legacy,{street,postcode:postal[1],city:postal[2],country});
+    else if(!locality)legacy.street=street;
+  }
+  const answers=Object.create(null);
+  for(const field of profileFields){
+    const value=values[field.id]||legacy[field.key]||fallback[field.key];
+    if(typeof value==='string')answers[field.id]=value;
+  }
+  for(const question of template.questions){
+    if(isProfileQuestion(question)||!Object.hasOwn(values,question.id))continue;
+    const value=values[question.id];
+    if(question.type==='text'&&typeof value==='string')answers[question.id]=value;
+    if(question.type==='single'&&question.options.includes(value))answers[question.id]=value;
+    if(question.type==='multiple'&&Array.isArray(value))answers[question.id]=value.filter(option=>question.options.includes(option));
+    if(question.type==='image'&&Array.isArray(value))answers[question.id]=value.filter(point=>point&&question.images.some(image=>image.id===point.image));
+  }
+  return answers;
+}
+
+function patientProfile(answers,patient){
+  const result={};
+  for(const field of profileFields){
+    const value=answers[field.id];
+    if(!value||value.length>field.maxLength||/[\r\n]/.test(value))invalid('Bitte prüfe das Feld „'+field.label+'“.');
+    result[field.key]=value;
+  }
+  if(!/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(result.email))invalid('Bitte gib eine gültige E-Mail-Adresse an.');
+  const phone=result.phone.replace(/[\s()./\-]/g,'').replace(/^00/,'+');
+  if(!/^\+?\d{5,20}$/.test(phone)||patient.sms&&!/^\+[1-9]\d{6,14}$/.test(phone)){
+    invalid(patient.sms?'Bitte gib für Terminerinnerungen eine Telefonnummer mit internationaler Vorwahl an.':'Bitte gib eine gültige Telefonnummer an.');
+  }
+  result.phone=phone;
+  const birth=new Date(result.birth+'T00:00:00Z');
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(result.birth)||!Number.isFinite(+birth)||birth.toISOString().slice(0,10)!==result.birth||result.birth>questionnaireDate()){
+    invalid('Bitte gib ein gültiges Geburtsdatum an.');
+  }
+  return result;
+}
+
+function submissionFor(template,body,patient){
   const answers=answersFor(template,body?.answers);
+  const profile=patientProfile(answers,patient);
+  answers['profile-phone']=profile.phone;
   const signature=signatureFor(body?.signature);
   const rows=documentedAnswers(template,answers);
   const notes=rows.map(({label,text})=>label+'\n'+text).join('\n\n')||'Unterschriebener Fragebogen ohne weitere Antworten.';
   if(notes.length>20000)invalid('Die Antworten sind für den Anamnese-Eintrag zu lang. Bitte kürze die Freitexte.');
-  return {answers,signature,rows,notes};
+  return {answers,signature,rows,notes,profile};
 }
-async function prepareResponse(db,patient,source,template,submission){
+async function prepareResponse(db,source,template,submission){
   const created=Date.now();
   const attachments=await buildQuestionnaireAttachments({
-    template,...submission,created,patientName:patient.name,source,loadImage:id=>readImage(db,id)
+    template,...submission,created,patientName:submission.profile.name,source,loadImage:id=>readImage(db,id)
   });
   return {id:randomUUID(),entry:randomUUID(),created,source,template,...submission,attachments};
 }
@@ -160,6 +219,7 @@ export function migrateLegacyQuestionnaires(db){
 }
 function storeResponse(db,patient,result){
   const {id,entry,created,source,template,answers,signature,attachments}=result;
+  db.prepare("UPDATE records SET body=json_patch(body,?) WHERE type='patients' AND id=?").run(JSON.stringify(result.profile),patient);
   writeAnamnesis(db,patient,result);
   db.prepare('INSERT INTO questionnaire_responses VALUES (?,?,?,?,?)').run(id,patient,created,source,JSON.stringify({template,answers,signature,entry}));
   for(const attachment of attachments){
@@ -188,25 +248,33 @@ export function registerPublicQuestionnaires(app,registry,database,getPatient){
       const db=database(access.tenant);
       const invite=db.prepare('SELECT * FROM questionnaire_invitations WHERE id=? AND expires>? AND used=0').get(id,Date.now());
       if(invite){
-        req.questionnaire={db,invite,template:JSON.parse(invite.template)};
+        const stored=JSON.parse(invite.template);
+        req.questionnaire={db,invite,template:completeTemplate(stored),prefill:stored.prefill===true};
         return next();
       }
     }
     res.status(410).json({error:'Dieser Fragebogen-Link ist abgelaufen oder wurde bereits verwendet.'});
   }
   app.get('/api/public-questionnaire',invitation,(req,res)=>{
-    const {db,template}=req.questionnaire;
-    res.json(publicTemplate(db,template));
+    const {db,invite,template,prefill}=req.questionnaire;
+    if(!getPatient(db,invite.patient))return res.sendStatus(410);
+    res.json({...publicTemplate(db,template),initialAnswers:prefill?latestAnswers(db,invite.patient,template):{}});
+
   });
   app.post('/api/public-questionnaire',invitation,async(req,res)=>{
     const {db,invite,template}=req.questionnaire;
     const patient=getPatient(db,invite.patient);
     if(!patient)return res.sendStatus(410);
-    const submission=validate(res,()=>submissionFor(template,req.body));
+    const submission=validate(res,()=>submissionFor(template,req.body,patient));
     if(!submission)return;
-    const prepared=await prepareResponse(db,patient,'patient',template,submission);
+    const prepared=await prepareResponse(db,'patient',template,submission);
     db.exec('BEGIN IMMEDIATE');
     try{
+      const current=getPatient(db,invite.patient);
+      if(!current){db.exec('ROLLBACK');return res.sendStatus(410);}
+      if(current.sms!==patient.sms&&!validate(res,()=>patientProfile(submission.answers,current))){
+        db.exec('ROLLBACK');return;
+      }
       const used=db.prepare('UPDATE questionnaire_invitations SET used=1 WHERE id=? AND used=0 AND expires>?').run(invite.id,Date.now());
       if(!used.changes){
         db.exec('ROLLBACK');
@@ -243,27 +311,34 @@ export function registerPrivateQuestionnaires(app,registry,getPatient,publicUrl)
   });
   app.get('/api/patients/:id/questionnaires',(req,res)=>{
     if(!getPatient(req.db,req.params.id))return res.sendStatus(404);
-    res.json(req.db.prepare('SELECT id,created,source,body FROM questionnaire_responses WHERE patient=? ORDER BY created DESC').all(req.params.id)
+    res.json(req.db.prepare('SELECT id,created,source,body FROM questionnaire_responses WHERE patient=? ORDER BY created DESC,rowid DESC').all(req.params.id)
       .map(({body,...row})=>({...row,...JSON.parse(body)})));
+  });
+  app.get('/api/patients/:id/questionnaire-form',(req,res)=>{
+    const patient=getPatient(req.db,req.params.id);
+    if(!patient)return res.sendStatus(404);
+    const template=completeTemplate(templateFor(req.db));
+    res.json({...template,initialAnswers:latestAnswers(req.db,patient.id,template,patient)});
   });
   app.post('/api/patients/:id/questionnaires',async(req,res)=>{
     const db=req.db,id=req.params.id;
     const patient=getPatient(db,id);
     if(!patient)return res.sendStatus(404);
-    const template=templateFor(db);
+    const template=completeTemplate(templateFor(db));
     if(req.body?.version!==template.version)return res.status(409).json({error:'Die Vorlage wurde geändert. Öffne den Fragebogen erneut.'});
-    const submission=validate(res,()=>submissionFor(template,req.body));
+    const submission=validate(res,()=>submissionFor(template,req.body,patient));
     if(!submission)return;
-    const prepared=await prepareResponse(db,patient,'practice',template,submission);
+    const prepared=await prepareResponse(db,'practice',template,submission);
     db.exec('BEGIN IMMEDIATE');
     try{
-      if(!getPatient(db,id)){
-        db.exec('ROLLBACK');
-        return res.sendStatus(404);
+      const current=getPatient(db,id);
+      if(!current){db.exec('ROLLBACK');return res.sendStatus(404);}
+      if(current.sms!==patient.sms&&!validate(res,()=>patientProfile(submission.answers,current))){
+        db.exec('ROLLBACK');return;
       }
       const result=storeResponse(db,id,prepared);
       db.exec('COMMIT');
-      res.status(201).json(result);
+      res.status(201).json({...result,template,answers:submission.answers});
     }catch(error){db.exec('ROLLBACK');throw error;}
   });
   app.post('/api/patients/:id/questionnaire-invitations',(req,res)=>{
@@ -271,7 +346,7 @@ export function registerPrivateQuestionnaires(app,registry,getPatient,publicUrl)
     const token=randomBytes(32).toString('base64url'), id=hash(token),expires=Date.now()+7*86400000;
     registry.prepare('DELETE FROM questionnaire_tokens WHERE expires<=?').run(Date.now());
     req.db.prepare('DELETE FROM questionnaire_invitations WHERE expires<=?').run(Date.now());
-    req.db.prepare('INSERT INTO questionnaire_invitations VALUES (?,?,?,?,0)').run(id,req.params.id,JSON.stringify(templateFor(req.db)),expires);
+    req.db.prepare('INSERT INTO questionnaire_invitations VALUES (?,?,?,?,0)').run(id,req.params.id,JSON.stringify({...templateFor(req.db),prefill:true}),expires);
     registry.prepare('INSERT INTO questionnaire_tokens VALUES (?,?,?)').run(id,req.account.id,expires);
     const path='/fragebogen?code='+token;
     res.status(201).json({token,url:publicUrl?new URL(path,publicUrl).href:path,expires});

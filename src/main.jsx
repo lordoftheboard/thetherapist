@@ -1,6 +1,11 @@
+import {MailComposer,SentMail} from './fake-mail.jsx';
+import {BillingScheduleSettings,UnbilledServices} from './billing-schedule.jsx';
+import {appointmentsWithoutProtocol} from '../appointment-documentation.js';
+import {InvoicePreview} from './invoice-preview.jsx';
+import {InvoiceSettings} from './invoice-settings.jsx';
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ClipboardPen, SwitchCamera, MessagesSquare, ClipboardList, Lightbulb, Activity, ArrowRight, Bell, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, LayoutDashboard, LogOut, Menu, Plus, Receipt, Search, Settings, Users, X, CalendarCheck, MoveUpRight, CircleHelp, PanelTop, Upload, Printer, Trash2} from 'lucide-react';
+import {ClipboardPen, SwitchCamera, MessagesSquare, ClipboardList, Lightbulb, Activity, ArrowRight, Bell, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, LayoutDashboard, LogOut, Mail, Menu, Plus, Receipt, Search, Settings, Users, X, CalendarCheck, MoveUpRight, CircleHelp, PanelTop, Upload, Tags, Trash2} from 'lucide-react';
 import '@fontsource/inter/latin-400.css';
 import '@fontsource/inter/latin-500.css';
 import '@fontsource/inter/latin-600.css';
@@ -9,9 +14,13 @@ import '@fontsource/manrope/latin-600.css';
 import '@fontsource/manrope/latin-700.css';
 import '@fontsource/manrope/latin-800.css';
 import './style.css';
+import {compareInvoicesDescending,invoiceState,invoiceTitle,isDraftInvoice,isIssuedInvoice,invoicedSessionIds,draftSessionIds,isDocumentedSession,sessionDurations,defaultSessionDuration,sessionStart} from '../invoice-units.js';
+import {BankSettings, OutstandingCard, PatientBalance, PatientPayments, formatCents, invoicePaymentStatus, usePatientInvoiceSummary} from './banking.jsx';
+import {defaultTherapyType,therapyTypes,positionModes} from '../tariff-types.js';
+import {TariffSettings,InvoicePositionTable,InvoiceQuote} from './tariffs.jsx';
 import {QuestionnaireBuilder,PatientQuestionnaires,PublicQuestionnaire} from './questionnaire.jsx';
 
-const nav=[['home','Übersicht',LayoutDashboard],['calendar','Kalender',CalendarDays],['patients','Patienten',Users],['findings','Befunde',FileText],['invoices','Rechnungen',Receipt],['reminders','Erinnerungen',Bell],['questionnaire','Anamnese-Fragebogen',ClipboardPen],['settings','Einstellungen',Settings]];
+const nav=[['home','Übersicht',LayoutDashboard],['calendar','Kalender',CalendarDays],['patients','Patienten',Users],['findings','Befunde',FileText],['invoices','Rechnungen',Receipt],['reminders','Erinnerungen',Bell],['questionnaire','Anamnese-Fragebogen',ClipboardPen],['tariffs','Tarifverwaltung',Tags],['mail','Mail-Ausgang',Mail],['settings','Einstellungen',Settings]];
 const patientUrl=id=>'#patients/'+id;
 const currentRoute=()=>location.hash.slice(1);
 const titles={patients:'Patient',appointments:'Termin',findings:'Befund',invoices:'Rechnung'};
@@ -26,7 +35,6 @@ const format=(date,opts)=>new Intl.DateTimeFormat('de-DE',{timeZone:'UTC',...opt
 const short=date=>date?format(date,{day:'2-digit',month:'2-digit',year:'numeric'}):'—';
 const money=amount=>new Intl.NumberFormat('de-DE',{style:'currency',currency:'EUR'}).format(amount);
 const initials=name=>name?.split(/\s+/).slice(0,2).map(s=>s[0]?.toUpperCase()).join('') || '?';
-const typeColor=title=>title==='Erstgespräch'?'purple':title==='Verlaufsgespräch'?'orange':'mint';
 const order=(a,b)=>(a.date+(a.time||'')).localeCompare(b.date+(b.time||''));
 const blank={patients:[],appointments:[],findings:[],invoices:[],settings:{}};
 const clockFrom=mins=>[Math.floor(mins/60)%24,mins%60].map(n=>String(n).padStart(2,'0')).join(':');
@@ -49,7 +57,7 @@ function Avatar({name,color='purple',photo}){
   return <span className={'avatar '+color}>{photo?<img src={photo} alt=""/>:initials(name)}</span>;
 }
 function Status({value}){
-  const color=['Bestätigt','Bezahlt','An Anbieter übergeben'].includes(value)?'mint':['Abgesagt','Storniert','Versand fehlgeschlagen'].includes(value)?'pink':'orange';
+  const color=['Bestätigt','Bezahlt','Ausgestellt','An Anbieter übergeben'].includes(value)?'mint':['Abgesagt','Storniert','Versand fehlgeschlagen'].includes(value)?'pink':'orange';
   return <span className={'status '+color}><i/>{value}</span>;
 }
 function Dialog({title,onClose,children,className,onKeyDown}){
@@ -218,7 +226,7 @@ function Calendar({appointments,patients,onEdit,compact=false,onAdd,google,onErr
     else setBusy([]);
     return ()=>{active=false;};
   },[google,first,last]);
-  const all=appointments.filter(a=>dates.includes(a.date));
+  const all=appointments.filter(a=>a.status!=='Abgesagt'&&dates.includes(a.date));
   const minHour=Math.min(8,...all.map(a=>Math.floor(minutes(a.time)/60)));
   const maxHour=Math.min(24,Math.max(17,...all.map(a=>Math.ceil((minutes(a.time)+a.duration)/60))));
   const rows=Array.from({length:maxHour-minHour},(_,i)=>minHour+i);
@@ -264,19 +272,30 @@ function Calendar({appointments,patients,onEdit,compact=false,onAdd,google,onErr
         {all.filter(a=>a.date===date).sort(order).map((a,_,sameDay)=>{
           const overlap=sameDay.filter(b=>minutes(b.time)<minutes(a.time)+a.duration&&minutes(b.time)+b.duration>minutes(a.time));
           const position=overlap.indexOf(a);
-          return <div key={a.id} className={'event '+typeColor(a.title)+(a.status==='Abgesagt'?' cancelled':'')} style={{top:(minutes(a.time)/60-minHour)*hourHeight+2,height:Math.max(21,a.duration/60*hourHeight-2),left:'calc('+position/overlap.length*100+'% + 4px)',right:'calc('+(1-(position+1)/overlap.length)*100+'% + 4px)'}}>{booking?<><strong className="patientLink">{patients.find(p=>p.id===a.patient)?.name||'Patient'}</strong><span>{a.time} · {a.title}</span></>:<><a className="patientLink" href={patientUrl(a.patient)}>{patients.find(p=>p.id===a.patient)?.name||'Patient'}</a><button className="appointmentLink" aria-label={'Termin bearbeiten: '+a.title+' um '+a.time} onClick={()=>onEdit(a)}>{a.time} · {a.title}</button></>}</div>;
+          return <div key={a.id} className="event mint" style={{top:(minutes(a.time)/60-minHour)*hourHeight+2,height:Math.max(21,a.duration/60*hourHeight-2),left:'calc('+position/overlap.length*100+'% + 4px)',right:'calc('+(1-(position+1)/overlap.length)*100+'% + 4px)'}}>{booking?<><strong className="patientLink">{patients.find(p=>p.id===a.patient)?.name||'Patient'}</strong><span>{a.time} · {a.duration} Min.</span></>:<><a className="patientLink" href={patientUrl(a.patient)}>{patients.find(p=>p.id===a.patient)?.name||'Patient'}</a><button className="appointmentLink" aria-label={'Termin bearbeiten: '+(patients.find(p=>p.id===a.patient)?.name||'Patient')+' am '+short(a.date)+' um '+a.time} onClick={()=>onEdit(a)}>{a.time} · {a.duration} Min.</button></>}</div>;
         })}
       </div>)}
     </div></div>
-    <div className="calendarFoot"><span><i className="purple"/> Erstgespräch</span><span><i className="mint"/> Einzeltherapie</span><span><i className="orange"/> Verlaufsgespräch</span><button className="textBtn" onClick={()=>setWeekend(!weekend)}>{weekend?'Mo–Fr':'Wochenende'}</button></div>
+    <div className="calendarFoot"><button className="textBtn" onClick={()=>setWeekend(!weekend)}>{weekend?'Mo–Fr':'Wochenende'}</button></div>
   </section>;
 }
 function App(){
+  const invoicePdfButton=useRef(null);
+  const invoiceMailButton=useRef(null);
   const [account,setAccount]=useState(null), [ready,setReady]=useState(false), [demoAvailable,setDemoAvailable]=useState(false);
   const [data,setData]=useState(blank), [route,setRoute]=useState(currentRoute), [photoVersion,setPhotoVersion]=useState(0), [modal,setModal]=useState(null), [error,setError]=useState(''), [toast,setToast]=useState('');
   const [query,setQuery]=useState(''), [search,setSearch]=useState(false), [menu,setMenu]=useState(false), [profile,setProfile]=useState(false), [working,setWorking]=useState(false);
-  const [section,patientId]=route.split('/');
+  const [section,patientId,patientView,appointmentId]=route.split('/');
+  const protocolAppointment=patientView==='protokoll'?data.appointments.find(item=>item.id===appointmentId&&item.patient===patientId&&item.status!=='Abgesagt'):undefined;
+  const [outstanding,setOutstanding]=useState(null), [outstandingError,setOutstandingError]=useState('');
   const page=nav.some(([id])=>id===section)?section:'home';
+  useEffect(()=>{
+    if(page!=='home'||!account)return;
+    let active=true;
+    setOutstandingError('');
+    api('banking/outstanding').then(items=>{if(active)setOutstanding(items);}).catch(cause=>{if(active)setOutstandingError(cause.message);});
+    return ()=>{active=false;};
+  },[page,account,data]);
   function navigate(id){
     if(currentRoute()!==id) location.hash=id;
     setMenu(false);
@@ -321,11 +340,12 @@ function App(){
   const patient=id=>data.patients.find(p=>p.id===id);
   const todayAppointments=data.appointments.filter(a=>a.date===today&&a.status!=='Abgesagt').sort(order);
   const weekAppointments=data.appointments.filter(a=>a.date>=monday(today)&&a.date<=shift(monday(today),6)&&a.status!=='Abgesagt');
-  const openInvoices=data.invoices.filter(i=>i.status==='Offen');
+  const openInvoiceCount=outstanding?.reduce((sum,item)=>sum+item.openCount,0);
+  const outstandingCents=outstanding?.reduce((sum,item)=>sum+item.openCents,0);
   const notify=message=>setToast(message);
   function edit(type,item={}){
     setError('');
-    const defaults={patients:{name:'',phone:'',email:'',birth:'',sms:false},appointments:{date:today,time:'09:00',title:'Einzeltherapie',duration:50,status:'Bestätigt',sms:false},findings:{date:today,title:'',notes:''},invoices:{date:today,title:'',amount:'',status:'Offen'}};
+    const defaults={patients:{name:'',phone:'',email:'',birth:'',sms:false,iban:''},appointments:{date:today,time:'09:00',title:'Einzeltherapie',duration:50,status:'Bestätigt',sms:false},findings:{date:today,title:'',notes:''},invoices:{date:today,title:'Physiotherapie',amount:'',status:'Entwurf',sessionIds:[],positionMode:'grouped'}};
     setModal({type,form:{...defaults[type],...item}});
   }
   async function perform(action,done){
@@ -337,9 +357,20 @@ function App(){
   }
   function submit(e){
     e.preventDefault();
-    perform(async()=>{await api('records/'+modal.type,'POST',modal.form);await refresh();},()=>{
-      setModal(null);
-      notify('Gespeichert.');
+    let saved;
+    perform(async()=>{saved=await api('records/'+modal.type,'POST',modal.form);await refresh();},()=>{
+      setModal(modal.type==='invoices'?{invoice:saved}:null);
+      notify(modal.type==='invoices'?'Entwurf gespeichert.':'Gespeichert.');
+    });
+  }
+  function applyInvoiceAction(invoice,action){
+    let updated;
+    perform(async()=>{
+      updated=await api('invoices/'+encodeURIComponent(invoice.id)+'/'+action,'POST');
+      await refresh();
+    },()=>{
+      setModal({invoice:updated});
+      notify({issue:'Rechnung ausgestellt.',cancel:'Beleg storniert.',credit:'Gutschrift ausgestellt.'}[action]);
     });
   }
   function remove(type,id){
@@ -392,18 +423,18 @@ function App(){
     });
   }
   function savePatientEntry(type,entry,done,photos=[]){
-    let result;
+    let result,saved;
     perform(async()=>{
-      const saved=await api('records/'+type,'POST',entry);
+      saved=await api('records/'+type,'POST',entry);
       if(photos.length)result=await storePhotos(photos,saved.id,type);
       await refresh();
     },()=>{
-      done();
+      done(saved);
       notify('Eintrag gespeichert.'+(result?' '+result.message:''));
     });
   }
   async function logout(){
-    await perform(()=>api('logout','POST'),()=>{rememberSignOut(true);setAccount(null);setData(blank);navigate('home');setProfile(false);});
+    await perform(()=>api('logout','POST'),()=>{rememberSignOut(true);setAccount(null);setData(blank);setOutstanding(null);navigate('home');setProfile(false);});
   }
   const actionLabels={home:'Neuer Termin',calendar:'Neuer Termin',patients:'Patient hinzufügen',findings:'Befund erstellen',invoices:'Rechnung erstellen'};
   const actionType=['home','calendar'].includes(page)?'appointments':page;
@@ -413,22 +444,25 @@ function App(){
   const calendar=<Calendar key={page} compact={page==='home'} appointments={data.appointments} patients={data.patients} onEdit={a=>edit('appointments',a)} onAdd={(date,time)=>edit('appointments',{date,time})} google={data.settings.googleConnected} onError={notify}/>;
   const activePatient=page==='patients'&&patientId?patient(patientId):null;
   const invoice=modal?.invoice;
+  const draftInvoice=invoice&&isDraftInvoice(invoice);
+  const hasCredit=invoice&&data.invoices.some(item=>item.creditFor===invoice.id&&isIssuedInvoice(item));
+  const correctable=invoice&&isIssuedInvoice(invoice)&&!hasCredit;
   return <div className="shell">
     {menu&&<button aria-label="Menü schließen" className="mobileOverlay" onClick={()=>setMenu(false)}/>}
     <aside className={'sidebar '+(menu?'visible':'')}>
       <Brand/>
       <div className="workspace"><span className="workspaceIcon"><PanelTop size={18}/></span><div><b>{account.name}</b><small>{account.demo?'Demo-Praxis':'Arbeitsbereich'}</small></div></div>
-      <nav aria-label="Hauptnavigation"><small className="navLabel">ARBEITSBEREICH</small>{nav.filter(([id])=>!['findings','questionnaire','settings'].includes(id)).map(([id,label,Icon])=><button key={id} className={page===id?'active':''} aria-current={page===id?'page':undefined} onClick={()=>navigate(id)}><Icon size={19}/>{label}{id===page&&<span className="navDot"/>}</button>)}
+      <nav aria-label="Hauptnavigation"><small className="navLabel">ARBEITSBEREICH</small>{nav.filter(([id])=>!['findings','questionnaire','tariffs','mail','settings'].includes(id)).map(([id,label,Icon])=><button key={id} className={page===id?'active':''} aria-current={page===id?'page':undefined} onClick={()=>navigate(id)}><Icon size={19}/>{label}{id===page&&<span className="navDot"/>}</button>)}
       <small className="navLabel second">VERWALTUNG</small>
-      {nav.filter(([id])=>['questionnaire','settings'].includes(id)).map(([id,label,Icon])=><button key={id} className={page===id?'active':''} aria-current={page===id?'page':undefined} onClick={()=>navigate(id)}><Icon size={19}/>{label}</button>)}</nav>
+      {nav.filter(([id])=>['questionnaire','tariffs','mail','settings'].includes(id)).map(([id,label,Icon])=><button key={id} className={page===id?'active':''} aria-current={page===id?'page':undefined} onClick={()=>navigate(id)}><Icon size={19}/>{label}</button>)}</nav>
       <div className="sidebarBottom"><button className="help" onClick={()=>setModal({help:true})}><CircleHelp size={18}/> Hilfe & Informationen</button><button className="profile" aria-expanded={profile} onClick={()=>setProfile(!profile)}><Avatar name={account.user} color="pink"/><span><b>{account.user}</b><small>Praxisleitung</small></span><ChevronDown size={16}/></button>{profile&&<button className="logout outline" onClick={logout}><LogOut size={16}/> Abmelden</button>}</div>
     </aside>
     <div className="appMain">
       <header className="topbar"><div className="crumb"><button className="iconBtn menuToggle" aria-label="Menü öffnen" onClick={()=>setMenu(true)}><Menu size={22}/></button><span>Praxis</span><ChevronRight size={14}/><b>{nav.find(item=>item[0]===page)?.[1]}</b></div><div className="topActions"><button className="searchButton" aria-label="Patienten suchen" onClick={()=>{setQuery('');setSearch(true);}}><Search size={17}/><span>Suche …</span><kbd>⌘ K</kbd></button><button className="iconBtn bell" aria-label="Erinnerungen öffnen" onClick={()=>navigate('reminders')}><Bell size={20}/><i/></button></div></header>
       <main>
-        {page==='questionnaire'?<QuestionnaireBuilder api={api}/>:page==='patients'&&patientId?<PatientPage key={patientId} patient={activePatient} data={data} refresh={refresh} edit={edit} bookAppointment={id=>{setError('');setModal({booking:id});}} openInvoice={item=>setModal({invoice:item})}
+        {page==='mail'?<SentMail api={api} Dialog={Dialog}/>:page==='tariffs'?<TariffSettings api={api} today={today}/>:page==='questionnaire'?<QuestionnaireBuilder api={api}/>:page==='patients'&&patientId&&patientView==='zahlungen'?<PatientPayments key={patientId} api={api} patientId={patientId} revision={data.invoices} openInvoice={item=>setModal({invoice:{...item,displayStatus:invoicePaymentStatus(item,item)}})}/>:page==='patients'&&patientId?<PatientPage key={protocolAppointment?protocolAppointment.id:patientId} protocolAppointment={protocolAppointment} patient={activePatient} data={data} refresh={refresh} edit={edit} bookAppointment={id=>{setError('');setModal({booking:id});}} openInvoice={item=>setModal({invoice:item})}
           saveEntry={savePatientEntry}
-          removeEntry={remove}
+          removeEntry={item=>{setError('');setModal({confirm:{type:item.type,id:item.id,title:item.kind==='session'?'Sitzung vom '+short(item.date):item.title}});}}
           removeSessionPhoto={id=>perform(async()=>{await api('session-photos/'+id,'DELETE');await refresh();},()=>notify('Foto entfernt.'))}
           upload={upload} uploadPhoto={uploadPhoto} working={working} photoVersion={photoVersion}
           removePhoto={id=>perform(async()=>{await api('photo/'+id,'DELETE');await refresh();},()=>notify('Foto entfernt.'))}/>:page==='home'?<>
@@ -438,9 +472,13 @@ function App(){
           <div className="metrics">
             <Metric icon={CalendarCheck} color="purple" label="Termine heute" value={todayAppointments.length} detail={todayAppointments.filter(a=>a.status==='Bestätigt').length+' bestätigt'} onClick={()=>navigate('calendar')}/>
             <Metric icon={Users} color="mint" label="Patienten" value={data.patients.length} detail="In deiner Praxis" onClick={()=>navigate('patients')}/>
-            <Metric icon={Receipt} color="orange" label="Offene Rechnungen" value={openInvoices.length} detail={money(openInvoices.reduce((s,i)=>s+i.amount,0))+' ausstehend'} onClick={()=>navigate('invoices')}/>
+            <Metric icon={Receipt} color="orange" label="Offene Rechnungen" value={openInvoiceCount??'—'} detail={outstandingCents===undefined?'Gestellte Rechnungen':formatCents(outstandingCents)+' ausstehend'} onClick={()=>document.getElementById('ausstaende')?.scrollIntoView({block:'start'})}/>
             <Metric icon={Activity} color="blue" label="Termine diese Woche" value={weekAppointments.length} detail="Montag bis Sonntag" onClick={()=>navigate('calendar')}/>
           </div>
+          <OutstandingCard items={outstanding} error={outstandingError}/>
+          <UnbilledServices api={api} revision={data} createInvoice={item=>edit('invoices',{patient:item.id,sessionIds:item.sessionIds})}/>
+          <MissingProtocols appointments={data.appointments} sessions={data.findings} patients={data.patients}
+            onDelete={item=>{setError('');setModal({confirm:{type:'appointments',id:item.id,title:'Termin vom '+short(item.date)+' um '+item.time+' Uhr'}});}}/>
           <div className="dashboardGrid">{calendar}
             <section className="panel todayPanel"><div className="panelHead"><div><h2>Heute auf dem Plan</h2><p>{format(today,{weekday:'long',day:'numeric',month:'long'})}</p></div><span className="metricIcon purple"><CalendarDays size={18}/></span></div>
             <div className="todayList">{todayAppointments.length?todayAppointments.map(a=><div className="todayItem" key={a.id}><Avatar name={patient(a.patient)?.name} color={colors[data.patients.indexOf(patient(a.patient))%colors.length]}/><span className="todayName"><a className="patientLink" href={patientUrl(a.patient)}>{patient(a.patient)?.name}</a><small>{a.title}</small><Status value={a.status}/></span><button className="time appointmentLink" aria-label={'Termin bearbeiten um '+a.time} onClick={()=>edit('appointments',a)}><Clock3 size={13}/>{a.time}</button></div>):<p className="empty">Keine Termine für heute.</p>}</div>
@@ -450,21 +488,22 @@ function App(){
           <div className="pageHead"><div><h1>{nav.find(item=>item[0]===page)?.[1]}</h1><p>{{calendar:'Plane die Termine deiner Praxis.',patients:'Verwalte Patientenakten und Kontaktdaten.',findings:'Dokumentiere Befunde und Therapieverläufe.',invoices:'Behalte Rechnungen und Zahlungen im Blick.',reminders:'Verwalte SMS-Erinnerungen für bestätigte Termine.',settings:'Verwalte Integrationen für deine Praxis.'}[page]}</p></div>{actionLabels[page]&&<button className="primary" onClick={()=>edit(actionType)}><Plus size={18}/>{actionLabels[page]}</button>}</div>
           {page==='calendar'&&calendar}
           {page==='patients'&&<section className="panel tablePanel"><div className="panelHead"><h2>Alle Patienten <span className="count">{data.patients.length}</span></h2><label className="filter"><Search size={17}/><input aria-label="Patienten filtern" placeholder="Patienten filtern" value={query} onChange={e=>setQuery(e.target.value)}/></label></div><div className="tableScroll"><table><thead><tr><th>Name</th><th>E-Mail</th><th>Telefon</th><th>Aufgenommen am</th><th aria-label="Aktion"/></tr></thead><tbody>{searchResults.map((p,i)=><tr key={p.id}><td><a className="personLink" href={patientUrl(p.id)}><Avatar name={p.name} color={colors[i%colors.length]} photo={p.photo?'/api/photo/'+p.id:undefined}/>{p.name}</a></td><td>{p.email||'—'}</td><td>{p.phone||'—'}</td><td>{short(p.date)}</td><td><a className="iconBtn" aria-label={'Akte öffnen: '+p.name} href={patientUrl(p.id)}><ChevronRight size={18}/></a></td></tr>)}</tbody></table></div>{!searchResults.length&&<p className="empty">Keine Patienten gefunden.</p>}</section>}
-          {['findings','invoices'].includes(page)&&<section className="panel tablePanel"><div className="panelHead"><h2>{page==='invoices'?'Alle Rechnungen':'Alle Befunde'} <span className="count">{data[page].length}</span></h2></div><div className="tableScroll"><table><thead><tr><th>{page==='invoices'?'Rechnung':'Befund'}</th><th>Patient</th><th>Datum</th>{page==='invoices'&&<><th>Betrag</th><th>Status</th></>}<th aria-label="Aktion"/></tr></thead><tbody>{[...data[page]].sort((a,b)=>order(b,a)).map(item=><tr key={item.id}><td><button className="personLink" onClick={()=>page==='invoices'?setModal({invoice:item}):edit(page,item)}>{item.number?item.number+' · ':''}{item.title}</button></td><td><a className="patientLink" href={patientUrl(item.patient)}>{patient(item.patient)?.name}</a></td><td>{short(item.date)}</td>{page==='invoices'&&<><td>{money(item.amount)}</td><td><Status value={item.status}/></td></>}<td><button className="iconBtn" aria-label="Bearbeiten" onClick={()=>edit(page,item)}><ChevronRight size={18}/></button></td></tr>)}</tbody></table></div>{!data[page].length&&<p className="empty">Es wurden noch keine Einträge angelegt.</p>}</section>}
+          {['findings','invoices'].includes(page)&&<section className="panel tablePanel"><div className="panelHead"><h2>{page==='invoices'?'Alle Rechnungen':'Alle Befunde'} <span className="count">{data[page].length}</span></h2></div><div className="tableScroll"><table><thead><tr><th>{page==='invoices'?'Rechnung':'Befund'}</th><th>Patient</th><th>Datum</th>{page==='invoices'&&<><th>Betrag</th><th>Status</th></>}<th aria-label="Aktion"/></tr></thead><tbody>{[...data[page]].sort(page==='invoices'?compareInvoicesDescending:(a,b)=>order(b,a)).map(item=><tr key={item.id}><td><button className="personLink" onClick={()=>page==='invoices'?setModal({invoice:item}):edit(page,item)}>{page==='invoices'&&!isDraftInvoice(item)?(item.creditFor?'Gutschrift ':'')+item.number+' · ':''}{item.title}</button></td><td><a className="patientLink" href={patientUrl(item.patient)}>{patient(item.patient)?.name}</a></td><td>{short(item.date)}</td>{page==='invoices'&&<><td>{money(item.amount)}</td><td><Status value={invoiceState(item)}/></td></>}<td><button className="iconBtn" aria-label={page==='invoices'?'Rechnung öffnen':'Bearbeiten'} onClick={()=>page==='invoices'?setModal({invoice:item}):edit(page,item)}><ChevronRight size={18}/></button></td></tr>)}</tbody></table></div>{!data[page].length&&<p className="empty">Es wurden noch keine Einträge angelegt.</p>}</section>}
           {page==='reminders'&&<section className="panel"><div className="panelHead"><div><h2>Termin-Erinnerungen</h2><p>Versand innerhalb von 24 Stunden vor bestätigten Terminen mit SMS-Einwilligung.</p></div><Status value={data.settings.smsActive?'Aktiv':'Inaktiv'}/></div><div className="tableScroll"><table><thead><tr><th>Termin</th><th>Patient</th><th>Versandstatus</th></tr></thead><tbody>{data.appointments.filter(a=>a.sms||a.smsStatus).sort(order).map(a=><tr key={a.id}><td><button className="personLink" onClick={()=>edit('appointments',a)}>{short(a.date)} · {a.time}</button></td><td><a className="patientLink" href={patientUrl(a.patient)}>{patient(a.patient)?.name}</a></td><td><Status value={a.smsStatus||(!patient(a.patient)?.sms?'Einwilligung fehlt':a.status!=='Bestätigt'?'Termin unbestätigt':a.date<today?'Termin vergangen':!data.settings.smsActive?'Versand inaktiv':'Geplant')}/></td></tr>)}</tbody></table></div>{!data.appointments.some(a=>a.sms||a.smsStatus)&&<p className="empty">Noch keine SMS-Erinnerungen geplant.</p>}<div className="sectionActions"><button className="outline" onClick={()=>navigate('settings')}>SMS-Einstellungen <ArrowRight size={16}/></button></div></section>}
-          {page==='settings'&&<div className="settingsGrid"><section className="panel integration"><span className="metricIcon blue"><CalendarDays size={23}/></span><h2>Google Kalender</h2><p>Zeige belegte Zeiten aus deinem Google-Kalender in der Wochenansicht. Die App liest nur Zeitblöcke.</p><Status value={data.settings.googleConnected?'Verbunden':data.settings.googleEnabled?'Verfügbar':'Einrichtung erforderlich'}/><div className="sectionActions">{data.settings.googleConnected?<button className="outline" onClick={()=>perform(async()=>{await api('google','DELETE');await refresh();},()=>notify('Google-Kalender getrennt.'))}>Verbindung trennen</button>:data.settings.googleEnabled?<a className="primary" href="/api/google/connect">Google verbinden <MoveUpRight size={15}/></a>:<p>Für die Verbindung werden OAuth-Zugangsdaten benötigt.</p>}</div></section>
+          {page==='settings'&&<div className="settingsGrid"><BankSettings api={api}/><InvoiceSettings api={api}/><BillingScheduleSettings api={api}/><section className="panel integration"><span className="metricIcon blue"><CalendarDays size={23}/></span><h2>Google Kalender</h2><p>Zeige belegte Zeiten aus deinem Google-Kalender in der Wochenansicht. Die App liest nur Zeitblöcke.</p><Status value={data.settings.googleConnected?'Verbunden':data.settings.googleEnabled?'Verfügbar':'Einrichtung erforderlich'}/><div className="sectionActions">{data.settings.googleConnected?<button className="outline" onClick={()=>perform(async()=>{await api('google','DELETE');await refresh();},()=>notify('Google-Kalender getrennt.'))}>Verbindung trennen</button>:data.settings.googleEnabled?<a className="primary" href="/api/google/connect">Google verbinden <MoveUpRight size={15}/></a>:<p>Für die Verbindung werden OAuth-Zugangsdaten benötigt.</p>}</div></section>
           <section className="panel integration"><span className="metricIcon mint"><Bell size={23}/></span><h2>SMS-Erinnerungen</h2><p>Erinnere Patienten mit dokumentierter Einwilligung automatisch an bestätigte Termine.</p><Status value={data.settings.smsActive?'Aktiv':'Inaktiv'}/><div className="sectionActions">{data.settings.smsEnabled?<button className="outline" onClick={()=>perform(async()=>{await api('sms','POST',{active:!data.settings.smsActive});await refresh();})}>{data.settings.smsActive?'Versand deaktivieren':'Versand aktivieren'}</button>:<p>Für den Versand werden Twilio-Zugangsdaten benötigt.</p>}</div></section></div>}
         </>}
       </main>
     </div>
     {search&&<Dialog title="Patienten suchen" onClose={()=>setSearch(false)}><label className="filter dialogFilter"><Search size={18}/><input autoFocus aria-label="Name suchen" placeholder="Name eingeben …" value={query} onChange={e=>setQuery(e.target.value)}/></label><div className="results">{searchResults.map((p,i)=><a key={p.id} href={patientUrl(p.id)} onClick={()=>setSearch(false)}><Avatar name={p.name} color={colors[i%colors.length]}/>{p.name}<ChevronRight size={17}/></a>)}{!searchResults.length&&<p className="empty">Keine Treffer.</p>}</div></Dialog>}
     {modal?.booking&&<Dialog title="Neuen Termin vereinbaren" className="bookingDialog" onClose={()=>{if(!working){setModal(null);setError('');}}}>
-      <p className="bookingIntro">Wähle ein freies Zeitfenster für <strong>{patient(modal.booking)?.name}</strong>. Der Termin wird als Einzeltherapie ({quickAppointmentDuration} Min.) gespeichert.</p>
+      <p className="bookingIntro">Wähle ein freies Zeitfenster für <strong>{patient(modal.booking)?.name}</strong>. Der Termin dauert {quickAppointmentDuration} Minuten.</p>
       {error&&<p role="alert" className="error">{error}</p>}
+      <label className="checkbox"><input type="checkbox" checked={!!modal.houseVisit} onChange={event=>setModal({...modal,houseVisit:event.target.checked})}/> Hausbesuch</label>
       <Calendar appointments={data.appointments} patients={data.patients} booking working={working} google={data.settings.googleConnected} onError={setError}
         onAdd={(date,time)=>perform(async()=>{
           try{
-            await api('records/appointments','POST',{quickBooking:true,patient:modal.booking,date,time,title:'Einzeltherapie',duration:quickAppointmentDuration,status:'Bestätigt'});
+            await api('records/appointments','POST',{quickBooking:true,patient:modal.booking,date,time,title:'Einzeltherapie',duration:quickAppointmentDuration,status:'Bestätigt',houseVisit:!!modal.houseVisit});
           }catch(cause){
             await refresh().catch(()=>{});
             throw cause;
@@ -472,17 +511,52 @@ function App(){
           await refresh();
         },()=>{setModal(null);notify('Termin vereinbart: '+short(date)+' um '+time+' Uhr.');})}/>
     </Dialog>}
-    {modal&&!modal.booking&&<Dialog title={modal.type?(modal.form.id?titles[modal.type]+' bearbeiten':{patients:'Patient hinzufügen',appointments:'Neuer Termin',findings:'Neuer Befund',invoices:'Neue Rechnung'}[modal.type]):invoice?'Rechnung '+invoice.number:modal.confirm?'Eintrag löschen':'Hilfe & Informationen'} onClose={()=>{setModal(null);setError('');}}>
+    {modal&&!modal.booking&&<Dialog title={modal.type?(modal.form.id?titles[modal.type]+' bearbeiten':{patients:'Patient hinzufügen',appointments:'Neuer Termin',findings:'Neuer Befund',invoices:'Neue Rechnung'}[modal.type]):invoice?invoiceTitle(invoice):modal.confirm?'Eintrag löschen':'Hilfe & Informationen'} onClose={()=>{setModal(null);setError('');}}>
       {error&&<p role="alert" className="error">{error}</p>}
       {modal.type&&<form className="recordForm" onSubmit={submit}>
-        <RecordFields type={modal.type} form={modal.form} patients={data.patients} change={(key,value)=>setModal({...modal,form:{...modal.form,[key]:value}})}/>
+        <RecordFields type={modal.type} form={modal.form} patients={data.patients} findings={data.findings} invoices={data.invoices}
+          change={(key,value)=>setModal({...modal,form:{...modal.form,...(modal.type==='invoices'&&key==='patient'?{sessionIds:[]}:{}),[key]:value}})}/>
         {modal.type==='appointments'&&modal.form.id&&<GoogleExport appointment={modal.form}/>}
-        <div className="dialogActions">{modal.form.id&&<button type="button" className="danger iconBtn" aria-label="Eintrag löschen" onClick={()=>setModal({confirm:{type:modal.type,id:modal.form.id}})}><Trash2 size={18}/></button>}<button type="button" className="outline" onClick={()=>setModal(null)}>Abbrechen</button><button className="primary" disabled={working||modal.type!=='patients'&&!data.patients.length} type="submit">Speichern</button></div>
+        <div className="dialogActions">{modal.form.id&&<button type="button" className="danger iconBtn" aria-label="Eintrag löschen" onClick={()=>setModal({confirm:{type:modal.type,id:modal.form.id}})}><Trash2 size={18}/></button>}<button type="button" className="outline" onClick={()=>setModal(null)}>Abbrechen</button><button className="primary" disabled={working||modal.type!=='patients'&&!data.patients.length||modal.type==='invoices'&&(!modal.form.id||data.invoices.some(item=>item.id===modal.form.id&&item.sessionIds?.length))&&!modal.form.sessionIds.length} type="submit">{modal.type==='invoices'?'Entwurf speichern':'Speichern'}</button></div>
       </form>}
-      {invoice&&<><div className="invoicePrint"><h3>{account.name}</h3><h2>Rechnung {invoice.number}</h2><p>{patient(invoice.patient)?.name} · {short(invoice.date)}</p><p>{invoice.title}</p><strong>{money(invoice.amount)}</strong><p>Status · {invoice.status}</p></div><div className="dialogActions"><button className="outline" onClick={()=>edit('invoices',invoice)}>Bearbeiten</button><button className="primary" onClick={()=>window.print()}><Printer size={16}/> Drucken</button></div></>}
-      {modal.confirm&&<><p>Möchtest du diesen Eintrag dauerhaft löschen?</p><div className="dialogActions"><button className="outline" onClick={()=>setModal(null)}>Abbrechen</button><button className="primary dangerFill" disabled={working} onClick={()=>remove(modal.confirm.type,modal.confirm.id)}>Löschen</button></div></>}
+      {invoice&&<>
+        <div className="invoiceSummary">
+          <p>{patient(invoice.patient)?.name}{!draftInvoice&&' · Rechnungsdatum '+short(invoice.date)}</p>
+          {invoice.referenceNumber&&<p>Bezug zur Rechnung {invoice.referenceNumber}</p>}
+          <h3>{invoice.title}</h3>
+          <InvoicePositionTable positions={invoice.positions} mode={invoice.positionMode}/>
+          <strong>{money(invoice.amount)}</strong>
+          <div className="invoiceStatuses"><Status value={invoiceState(invoice)}/>
+            {isIssuedInvoice(invoice)&&!invoice.creditFor&&<Status value={hasCredit?'Gutgeschrieben':invoice.displayStatus||invoice.status}/>}
+          </div>
+        </div>
+        {modal.invoiceAction?<div className="invoiceActionConfirm">
+          <p>{{issue:'Rechnung verbindlich ausstellen? Sie erhält eine Rechnungsnummer und wird für Änderungen gesperrt.',cancel:'Diesen Beleg verbindlich stornieren? Die Nummer bleibt vergeben.',credit:'Eine Gutschrift über den gesamten Rechnungsbetrag mit eigener Nummer ausstellen?'}[modal.invoiceAction]}</p>
+          <div className="dialogActions">
+            <button type="button" className="outline" disabled={working} onClick={()=>{setError('');setModal({invoice});}}>Abbrechen</button>
+            <button type="button" className="primary" disabled={working} onClick={()=>applyInvoiceAction(invoice,modal.invoiceAction)}>{{issue:'Jetzt ausstellen',cancel:'Storno bestätigen',credit:'Gutschrift ausstellen'}[modal.invoiceAction]}</button>
+          </div>
+        </div>:<div className="dialogActions invoiceDetailActions">
+          {draftInvoice&&<button type="button" className="outline" onClick={()=>edit('invoices',invoice)}>Bearbeiten</button>}
+          {draftInvoice&&<button type="button" className="primary" onClick={()=>setModal({...modal,invoiceAction:'issue'})}>Rechnung ausstellen</button>}
+          {correctable&&<button type="button" className="outline danger" onClick={()=>setModal({...modal,invoiceAction:'cancel'})}>Stornieren</button>}
+          {correctable&&!invoice.creditFor&&<button type="button" className="outline" onClick={()=>setModal({...modal,invoiceAction:'credit'})}>Gutschrift erstellen</button>}
+          {!draftInvoice&&<button type="button" ref={invoiceMailButton} className="outline" aria-haspopup="dialog" onClick={()=>setModal({...modal,mailOpen:true})}><Mail size={16}/> Per E-Mail versenden</button>}
+          <button type="button" ref={invoicePdfButton} className={draftInvoice?'outline':'primary'} aria-haspopup="dialog" onClick={()=>setModal({...modal,pdfOpen:true})}>PDF anzeigen</button>
+        </div>}
+      </>}
+      {modal.confirm&&<><p>Möchtest du {modal.confirm.title?<strong>„{modal.confirm.title}“ und die zugehörigen Anhänge</strong>:'diesen Eintrag'} dauerhaft löschen?</p><div className="dialogActions"><button className="outline" onClick={()=>setModal(null)}>Abbrechen</button><button className="primary dangerFill" disabled={working} onClick={()=>remove(modal.confirm.type,modal.confirm.id)}>Löschen</button></div></>}
       {modal.help&&<><p>Öffne unter <b>Patienten</b> eine Akte, um Fotos, Termine, Befunde und Rechnungen zu verwalten.</p><p>Unter <b>Einstellungen</b> findest du Google Kalender und SMS-Erinnerungen.</p>{account.demo&&<p className="demoNotice">Diese Demo ist für fiktive Daten vorgesehen.</p>}</>}
     </Dialog>}
+    {invoice&&modal.pdfOpen&&<Dialog title={'PDF · '+invoiceTitle(invoice)} className="invoicePdfDialog" onClose={()=>{
+      setModal({...modal,pdfOpen:false});
+      requestAnimationFrame(()=>invoicePdfButton.current?.focus());
+    }}>
+      <InvoicePreview key={invoice.id} url={'/api/invoices/'+encodeURIComponent(invoice.id)+'/pdf'}/>
+    </Dialog>}
+    {invoice&&modal.mailOpen&&<MailComposer api={api} Dialog={Dialog} invoice={invoice} recipient={patient(invoice.patient)?.email} sender={account.user}
+      onClose={()=>{setModal({...modal,mailOpen:false});requestAnimationFrame(()=>invoiceMailButton.current?.focus());}}
+      onSent={()=>{setModal({...modal,mailOpen:false});notify('Testmail im Mail-Ausgang gespeichert.');requestAnimationFrame(()=>invoiceMailButton.current?.focus());}}/>}
     {toast&&<div className="toast" role="status">{toast}<button className="iconBtn" aria-label="Meldung schließen" onClick={()=>setToast('')}><X size={16}/></button></div>}
   </div>;
 }
@@ -491,14 +565,23 @@ const documentationKinds={
   anamnesis:{label:'Anamnese',icon:ClipboardList,color:'blue'},
   diagnosis:{label:'Hypothese/Diagnose',icon:Lightbulb,color:'orange'}
 };
-function PatientPage({patient,data,refresh,edit,bookAppointment,openInvoice,upload,uploadPhoto,removePhoto,saveEntry,removeEntry,removeSessionPhoto,working,photoVersion}){
-  const [newKind,setNewKind]=useState(null);
+function PatientPage({patient,protocolAppointment,data,refresh,edit,bookAppointment,openInvoice,upload,uploadPhoto,removePhoto,saveEntry,removeEntry,removeSessionPhoto,working,photoVersion}){
+  const [newKind,setNewKind]=useState(protocolAppointment?'session':null);
+  const newEntry=useRef(null);
+  useEffect(()=>{
+    if(protocolAppointment)newEntry.current?.scrollIntoView({block:'start'});
+  },[protocolAppointment?.id]);
+  function closeNewEntry(){
+    setNewKind(null);
+    if(protocolAppointment)location.hash=patientUrl(patient.id);
+  }
   const [selectedEntry,setSelectedEntry]=useState(null);
   useEffect(()=>{
     if(selectedEntry) focusTherapyEntry(selectedEntry);
   },[selectedEntry]);
   const [activePhoto,setActivePhoto]=useState(null);
   const photoTrigger=useRef(null);
+  const {data:invoiceSummary,error:invoiceSummaryError}=usePatientInvoiceSummary(api,patient?.id,data);
   if(!patient) return <><a className="backLink" href="#patients"><ChevronLeft size={17}/> Alle Patienten</a><h1>Patientenakte nicht gefunden</h1></>;
 
   const appointments=data.appointments.filter(item=>item.patient===patient.id).map(item=>({...item,type:'appointments'}));
@@ -508,6 +591,7 @@ function PatientPage({patient,data,refresh,edit,bookAppointment,openInvoice,uplo
   const past=appointments.filter(item=>!isUpcoming(item)).sort((a,b)=>order(b,a));
   const documentation=data.findings.filter(item=>item.patient===patient.id).map(item=>({...item,type:'findings'})).sort((a,b)=>order(b,a)||(b.created||0)-(a.created||0));
   const findings=documentation.filter(item=>item.kind!=='session');
+
   const sidebarAppointments=[...upcoming,...past];
   const photoGroups=[...documentation,...sidebarAppointments].sort((a,b)=>order(b,a)).map(item=>({
     item,photos:(data.sessionPhotos||[]).filter(photo=>photo.type===item.type&&photo.entry===item.id)
@@ -522,7 +606,7 @@ function PatientPage({patient,data,refresh,edit,bookAppointment,openInvoice,uplo
   const viewerPhotos=activePhoto==='profile'
     ? (profilePhotoUrl?[{id:'profile',url:profilePhotoUrl,label:'Profilfoto von '+patient.name}]:[])
     : photoGroups.flatMap(({item,photos})=>photos.filter(photo=>photo.mime!=='application/pdf').map((photo,index)=>({
-      id:photo.id,url:'/api/session-photos/'+photo.id,label:photo.label||item.title+' · Foto '+(index+1)
+      id:photo.id,url:'/api/session-photos/'+photo.id,label:photo.label||(item.kind==='session'?'Sitzung vom '+short(item.date):item.title)+' · Foto '+(index+1)
     })));
   function openPhoto(event,id){
     photoTrigger.current=event.currentTarget;
@@ -532,8 +616,17 @@ function PatientPage({patient,data,refresh,edit,bookAppointment,openInvoice,uplo
     setActivePhoto(null);
     requestAnimationFrame(()=>photoTrigger.current?.focus());
   }
-  const entryProps={saveEntry,removeEntry,upload,uploadPhoto,working,openPhoto};
-  const invoices=data.invoices.filter(item=>item.patient===patient.id).sort((a,b)=>order(b,a));
+  const invoices=data.invoices.filter(item=>item.patient===patient.id).sort(compareInvoicesDescending);
+  const invoiced=invoicedSessionIds(invoices,patient.id);
+  const draftSessions=draftSessionIds(invoices,patient.id);
+  const entryProps={saveEntry,removeEntry,upload,uploadPhoto,working,openPhoto,invoiced,draftSessions};
+  const durations=new Map();
+  for(const item of documentation){
+    if(!isDocumentedSession(item,patient.id,today)||invoiced.has(item.id))continue;
+    const duration=sessionDurations.includes(item.duration)?item.duration:0;
+    durations.set(duration,(durations.get(duration)||0)+1);
+  }
+  const unbilledUnits=[...durations].sort(([first],[second])=>second-first).map(([duration,count])=>count+' × '+(duration?duration+' min':'ohne Dauer')).join(', ')||'0';
 
   return <div className="patientPage">
     <a className="backLink" href="#patients"><ChevronLeft size={17}/> Alle Patienten</a>
@@ -546,10 +639,14 @@ function PatientPage({patient,data,refresh,edit,bookAppointment,openInvoice,uplo
       <dl className="patientDetails">
         <div><dt>Telefon</dt><dd>{patient.phone?<a href={'tel:'+patient.phone}>{patient.phone}</a>:'—'}</dd></div>
         <div><dt>E-Mail</dt><dd>{patient.email?<a href={'mailto:'+patient.email}>{patient.email}</a>:'—'}</dd></div>
+        <div><dt>Anschrift</dt><dd>{[patient.street,[patient.postcode,patient.city].filter(Boolean).join(' '),patient.country].filter(Boolean).join(', ')||'—'}</dd></div>
         <div><dt>Geburtsdatum</dt><dd>{short(patient.birth)}</dd></div>
+        <div><dt>Patienten-IBAN</dt><dd>{patient.iban?patient.iban.replace(/.{4}(?=.)/g,'$& '):'—'}</dd></div>
         <div><dt>SMS-Einwilligung</dt><dd>{patient.sms?'Vorhanden':'Nicht hinterlegt'}</dd></div>
       </dl>
+      <PatientBalance data={invoiceSummary} error={invoiceSummaryError} unbilledUnits={unbilledUnits}/>
       <div className="photoActions">
+        <a className="outline" href={'#patients/'+patient.id+'/zahlungen'}><Receipt size={16}/> Rechnungen und Zahlungen</a>
         <PhotoCamera disabled={working} onPhoto={file=>uploadPhoto(file,patient.id)}/>
         <label className="outline upload"><Upload size={17}/> Datei wählen<input type="file" accept="image/*" disabled={working} onChange={e=>upload(e,patient.id)}/></label>
         {patient.photo&&<button className="iconBtn danger" aria-label="Foto entfernen" disabled={working} onClick={()=>removePhoto(patient.id)}><Trash2 size={17}/></button>}
@@ -568,8 +665,10 @@ function PatientPage({patient,data,refresh,edit,bookAppointment,openInvoice,uplo
                   <button className="outline small" disabled={!!newKind} onClick={()=>setNewKind('diagnosis')}><Lightbulb size={16} aria-hidden="true"/> Hypothese/Diagnose erfassen</button>
                 </div>
               </div>
-              {newKind&&<div className="inlineNewEntry"><TherapyEntry key={newKind} item={{type:'findings',kind:newKind,patient:patient.id,date:today,title:newKind==='session'?'':documentationKinds[newKind].label,notes:''}}
-                {...entryProps} finish={()=>setNewKind(null)}
+              {newKind&&<div className="inlineNewEntry" ref={newEntry}><TherapyEntry key={newKind} item={{
+                type:'findings',kind:newKind,patient:patient.id,notes:'',
+                ...(newKind!=='session'?{date:today,title:documentationKinds[newKind].label}:protocolAppointment?{date:protocolAppointment.date,time:protocolAppointment.time}:{})
+              }} {...entryProps} finish={closeNewEntry}
                 questionnaireActions={newKind==='anamnesis'&&<div className="anamnesisQuestionnaireActions" role="group" aria-label="Anamnese-Fragebogen">
                   <div className="questionnaireToolbar">{actions}</div>
                   {questionnaireDetails}
@@ -593,15 +692,15 @@ function PatientPage({patient,data,refresh,edit,bookAppointment,openInvoice,uplo
       <section className="panel sessionGallery" aria-label="Sitzungsfotos">
         <div className="panelHead"><h2>Sitzungsfotos</h2><Camera size={19}/></div>
         {photoGroups.length?photoGroups.map(({item,photos})=><section className="galleryGroup" key={item.type+item.id}>
-          <h3>{item.title}</h3><time dateTime={item.date}>{short(item.date)}{item.time?' · '+item.time+' Uhr':''}</time>
+          <h3>{item.kind==='session'?'Sitzung':item.title}</h3><time dateTime={item.date}>{short(item.date)}{item.time?' · '+item.time+' Uhr':''}</time>
           <div className="galleryGrid">{photos.map((photo,index)=>{
             const url='/api/session-photos/'+photo.id;
-            const label=photo.label||item.title+' · Foto '+(index+1);
+            const label=photo.label||(item.kind==='session'?'Sitzung vom '+short(item.date):item.title)+' · Foto '+(index+1);
             return <div className="galleryPhoto" key={photo.id}>
               {photo.mime==='application/pdf'
                 ?<a className="galleryPdf" href={url} target="_blank" rel="noreferrer" aria-label={label+' öffnen'}><FileText size={23}/><span>PDF</span></a>
                 :<button type="button" className="galleryPhotoTrigger" onClick={event=>openPhoto(event,photo.id)}><img src={url} alt={label} loading="lazy"/></button>}
-              <button type="button" className="iconBtn danger" disabled={working} aria-label={(photo.label||'Foto '+(index+1)+' aus '+item.title)+' entfernen'} onClick={()=>removeSessionPhoto(photo.id)}><Trash2 size={15}/></button>
+              <button type="button" className="iconBtn danger" disabled={working} aria-label={(photo.label||'Foto '+(index+1)+' aus '+(item.kind==='session'?'der Sitzung vom '+short(item.date):item.title))+' entfernen'} onClick={()=>removeSessionPhoto(photo.id)}><Trash2 size={15}/></button>
             </div>;
           })}</div>
         </section>):<p className="empty">Noch keine Fotos zu Sitzungen. Lade ein Foto direkt beim passenden Eintrag hoch.</p>}
@@ -611,7 +710,16 @@ function PatientPage({patient,data,refresh,edit,bookAppointment,openInvoice,uplo
         action={<button className="primary small" onClick={()=>bookAppointment(patient.id)}><CalendarDays size={15}/> Neuen Termin vereinbaren</button>}/>
       <section className="panel" aria-label="Rechnungen">
         <div className="panelHead"><h2>Rechnungen</h2><button className="outline small" onClick={()=>edit('invoices',{patient:patient.id})}><Plus size={16}/> Neue Rechnung</button></div>
-        {invoices.length?<div className="relatedRows">{invoices.map(item=><button key={item.id} className="patientRow" onClick={()=>openInvoice(item)}>{item.number} · {item.title}<span>{money(item.amount)}</span></button>)}</div>:<p className="empty">Keine Rechnungen vorhanden.</p>}
+        {invoices.length?<div className="relatedRows">{invoices.map(item=>{
+          const payment=invoiceSummary?.invoices.find(invoice=>invoice.id===item.id);
+          const displayStatus=invoicePaymentStatus(item,payment);
+          return <button key={item.id} className="patientRow patientInvoiceRow" onClick={()=>openInvoice({...item,displayStatus})}>
+            <span className="patientInvoiceTitle">{!isDraftInvoice(item)&&((item.creditFor?'Gutschrift ':'')+item.number+' · ')}{item.title}</span>
+            <span className="patientInvoiceAmount"><Status value={invoiceState(item)}/>{isIssuedInvoice(item)&&!item.creditFor&&<Status value={displayStatus}/>} {money(item.amount)}
+              {displayStatus==='Teilbezahlt'&&<small>{formatCents(payment.openCents)} offen</small>}
+            </span>
+          </button>;
+        })}</div>:<p className="empty">Keine Rechnungen vorhanden.</p>}
       </section>
       </aside>
     </div>
@@ -638,45 +746,57 @@ function PatientSidebarList({title,icon:Icon,items,empty,onOpen,action}){
     </li>)}</ul>:<p className="empty">{empty}</p>}
   </section>;
 }
-function TherapyEntry({item,saveEntry,removeEntry,upload,uploadPhoto,working,finish,attachments=[],onViewResponse,onViewHistory,openPhoto,questionnaireActions}){
+function TherapyEntry({item,saveEntry,removeEntry,upload,uploadPhoto,working,finish,invoiced,draftSessions,attachments=[],onViewResponse,onViewHistory,openPhoto,questionnaireActions}){
   const [details,setDetails]=useState(!item.id);
-  const [draft,setDraft]=useState(item);
-  const [confirmDelete,setConfirmDelete]=useState(false);
+  const [draft,setDraft]=useState(()=>item.kind==='session'&&!item.id?{...sessionStart(),...item,duration:defaultSessionDuration}:item);
   const [pendingPhotos,setPendingPhotos]=useState([]);
   const isFinding=item.type==='findings';
+  const session=item.kind==='session';
+  const deleteBlocked=item.kind==='session'&&(invoiced.has(item.id)?'Bereits verrechnet':draftSessions.has(item.id)?'Im Rechnungsentwurf':null);
   const kind=documentationKinds[item.kind];
   const Icon=kind?.icon||(isFinding?FileText:CalendarDays);
   const change=(key,value)=>setDraft(previous=>({...previous,[key]:value}));
   return <form className="therapyEntry" data-tone={kind?.color||(isFinding?'purple':'mint')} id={item.id?therapyEntryId(item):undefined} tabIndex={item.id?-1:undefined} onSubmit={event=>{
     event.preventDefault();
-    saveEntry(item.type,draft,()=>{setDetails(false);finish?.();},pendingPhotos);
+    const complete=event.nativeEvent.submitter?.value==='complete';
+    saveEntry(item.type,{...draft,complete},saved=>{setDraft(saved);setDetails(false);finish?.();},pendingPhotos);
   }}>
     <div className="therapyEntryHead">
       <span className={'metricIcon '+(kind?.color||(isFinding?'purple':'mint'))}><Icon size={17} aria-hidden="true"/></span>
       <div className="therapyEntryHeading">
         <div className="therapyMeta">
-          <span className="therapyEntryType">{isFinding?(kind?.label||'Befund'):'Termin'}</span>
+          <span className="therapyEntryType">{session&&item.planned?'Vorbereitungsnotiz':isFinding?(kind?.label||'Befund'):'Termin'}</span>
           <time dateTime={item.date+(item.time?'T'+item.time:'')}>{short(item.date)}{item.time?' · '+item.time+' Uhr':''}</time>
-          {!isFinding&&<Status value={item.status}/>}
+          {item.kind==='session'&&item.duration&&<span>{item.duration} min</span>}
+          {item.houseVisit&&<span>Hausbesuch</span>}
         </div>
-        <h3>{item.title||'Neue Sitzung'}</h3>
+        {isFinding&&item.kind!=='session'&&<h3>{item.title}</h3>}
       </div>
       {item.id&&<button type="button" className="outline small" aria-expanded={details} onClick={()=>setDetails(!details)}>{details?'Details ausblenden':'Details bearbeiten'}</button>}
     </div>
     {questionnaireActions}
     {details&&<div className="formGrid recordForm inlineDetails">
-      <label>{isFinding?'Titel':'Terminart'}<input required value={draft.title} onChange={event=>change('title',event.target.value)}/></label>
+      {isFinding&&item.kind!=='session'&&<label>Titel<input required value={draft.title} onChange={event=>change('title',event.target.value)}/></label>}
       <label>Datum<input type="date" required value={draft.date} onChange={event=>change('date',event.target.value)}/></label>
+      {session&&<label>Uhrzeit<input type="time" required={!item.id} value={draft.time||''} onChange={event=>change('time',event.target.value)}/></label>}
+      {item.kind==='session'&&<label>Dauer<select aria-label="Dauer" value={draft.duration??''} onChange={event=>change('duration',Number(event.target.value))}>
+        <option value="" disabled>Nicht erfasst</option>
+        {sessionDurations.map(duration=><option key={duration} value={duration}>{duration} min</option>)}
+      </select></label>}
+      {item.kind==='session'&&<label>Therapieart<select value={draft.therapy||defaultTherapyType} onChange={event=>change('therapy',event.target.value)}>
+        {Object.entries(therapyTypes).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+      </select></label>}
+      {(!isFinding||item.kind==='session')&&<label className="checkbox"><input type="checkbox" checked={!!draft.houseVisit} onChange={event=>change('houseVisit',event.target.checked)}/> Hausbesuch</label>}
       {!isFinding&&<>
         <label>Uhrzeit<input type="time" required value={draft.time} onChange={event=>change('time',event.target.value)}/></label>
         <label>Dauer (Min.)<input type="number" min={5} max={480} required value={draft.duration} onChange={event=>change('duration',event.target.value)}/></label>
-        <label>Status<select value={draft.status} onChange={event=>change('status',event.target.value)}>{['Bestätigt','Ausstehend','Abgesagt'].map(status=><option key={status}>{status}</option>)}</select></label>
         <label className="checkbox"><input type="checkbox" checked={draft.sms} onChange={event=>change('sms',event.target.checked)}/> SMS-Erinnerung</label>
       </>}
     </div>}
     <label className="therapyNotesLabel">{['anamnesis','diagnosis'].includes(item.kind)?kind?.label:'Therapieanmerkungen'}<textarea rows={6} required={item.kind==='diagnosis'} maxLength={20000} value={draft.notes||''} onChange={event=>change('notes',event.target.value)} placeholder={item.kind==='anamnesis'?'Beschwerden, Vorgeschichte und relevante Angaben …':item.kind==='diagnosis'?'Hypothese oder Diagnose mit Begründung …':'Beobachtungen, Maßnahmen und nächste Schritte …'}/></label>
     <div className="therapyEntryActions">
       <button className="primary small" disabled={working}>Speichern</button>
+      {session&&item.planned&&draft.date<=today&&<button type="submit" value="complete" className="outline small" disabled={working}>Als Sitzung dokumentieren</button>}
       {finish&&<button type="button" className="outline small" disabled={working} onClick={finish}>Abbrechen</button>}
       {!item.id&&item.kind==='anamnesis'&&<label className="outline small upload"><Upload size={16}/> Fotos hochladen<input type="file" accept="image/*" multiple disabled={working} onChange={event=>{
         const files=Array.from(event.target.files||[]);
@@ -686,7 +806,7 @@ function TherapyEntry({item,saveEntry,removeEntry,upload,uploadPhoto,working,fin
       {item.id&&<>
         <PhotoCamera small disabled={working} onPhoto={file=>uploadPhoto(file,item.id,item.type)}/>
         <label className="outline small upload"><Upload size={16}/> Fotos hochladen<input type="file" accept="image/*" multiple disabled={working} onChange={event=>upload(event,item.id,item.type)}/></label>
-        {details&&<button type="button" className="outline danger small" onClick={()=>setConfirmDelete(true)}>Eintrag löschen</button>}
+        {deleteBlocked?<span className="therapyMeta">{deleteBlocked}</span>:<button type="button" className="outline danger small" aria-haspopup="dialog" disabled={working} onClick={()=>removeEntry(item)}><Trash2 size={15}/> Eintrag löschen</button>}
       </>}
     </div>
     {pendingPhotos.length>0&&<ul className="pendingPhotos" aria-label="Ausgewählte Fotos">
@@ -709,29 +829,74 @@ function TherapyEntry({item,saveEntry,removeEntry,upload,uploadPhoto,working,fin
           :<button className="timelineImage" type="button" onClick={event=>openPhoto(event,attachment.id)}><img src={url} alt="" loading="lazy"/><span>{attachment.label||'Foto '+(index+1)}</span></button>}</li>;
       })}</ul>}
     </section>}
-    {confirmDelete&&details&&<div className="therapyEntryActions">
-      <span className="therapyMeta">Eintrag und zugehörige Fotos dauerhaft löschen?</span>
-      <button type="button" className="primary dangerFill small" disabled={working} onClick={()=>removeEntry(item.type,item.id)}>Löschen</button>
-      <button type="button" className="outline small" onClick={()=>setConfirmDelete(false)}>Abbrechen</button>
-    </div>}
   </form>;
 }
 function Brand(){return <div className="brand"><span><Activity size={24} strokeWidth={2.5}/></span><b>Praxisraum<small>PRAXISVERWALTUNG</small></b></div>;}
+function MissingProtocols({appointments,sessions,patients,onDelete}){
+  const [now,setNow]=useState(()=>new Date());
+  useEffect(()=>{
+    const timer=setInterval(()=>setNow(new Date()),30000);
+    return ()=>clearInterval(timer);
+  },[]);
+  const missing=appointmentsWithoutProtocol(appointments,sessions,now);
+  const names=new Map(patients.map(patient=>[patient.id,patient.name]));
+  return <section className="panel missingProtocols" aria-label="Termine ohne Sitzungsprotokoll">
+    <div className="panelHead"><h2>Termine ohne Sitzungsprotokoll <span className="count">{missing.length}</span></h2></div>
+    {missing.length?<div className="tableScroll"><table>
+      <thead><tr><th>Patient</th><th>Datum</th><th>Uhrzeit</th><th>Dauer</th><th aria-label="Aktionen"/></tr></thead>
+      <tbody>{missing.map(item=><tr key={item.id}>
+        <td><a className="patientLink" href={patientUrl(item.patient)}>{names.get(item.patient)}</a></td>
+        <td>{short(item.date)}</td><td>{item.time} Uhr</td><td>{item.duration} Min.</td>
+        <td><div className="missingProtocolActions">
+          <button type="button" className="outline small danger" onClick={()=>onDelete(item)}><Trash2 size={15}/> Termin löschen</button>
+          <a className="primary small" href={patientUrl(item.patient)+'/protokoll/'+encodeURIComponent(item.id)}>Sitzungsprotokoll erfassen</a>
+        </div></td>
+      </tr>)}</tbody>
+    </table></div>:<p className="empty">Keine vergangenen Termine ohne Sitzungsprotokoll.</p>}
+  </section>;
+}
 function Metric({icon:Icon,color,label,value,detail,onClick}){
   return <button className="metric panel" onClick={onClick}><div className="metricTop"><span className={'metricIcon '+color}><Icon size={20}/></span><MoveUpRight size={15} className="metricArrow"/></div><span className="metricLabel">{label}</span><strong>{value}</strong><small>{detail}</small></button>;
 }
-function RecordFields({type,form,patients,change}){
+function RecordFields({type,form,patients,findings,invoices,change}){
   const input=(key,label,options={})=><label>{label}<input value={form[key]??''} onChange={e=>change(key,e.target.value)} {...options}/></label>;
   const select=(key,label,options)=><label>{label}<select required value={form[key]||''} onChange={e=>change(key,e.target.value)}>{options}</select></label>;
-  const checkbox=(label)=><label className="checkbox"><input type="checkbox" checked={form.sms} onChange={e=>change('sms',e.target.checked)}/>{label}</label>;
-  if(type==='patients')return <>{input('name','Vollständiger Name',{required:true,maxLength:150})}<div className="formGrid">{input('email','E-Mail',{type:'email'})}{input('phone','Telefon (z. B. +491701234567)',{type:'tel'})}</div>{input('birth','Geburtsdatum',{type:'date',max:today})}{checkbox('Einwilligung für SMS-Erinnerungen liegt vor')}</>;
-  const statuses=type==='appointments'?['Bestätigt','Ausstehend','Abgesagt']:['Offen','Bezahlt','Storniert'];
+  const checkbox=(label,key='sms')=><label className="checkbox"><input type="checkbox" checked={!!form[key]} onChange={e=>change(key,e.target.checked)}/>{label}</label>;
+  const manualInvoice=form.id&&!form.sessionIds?.length&&!invoices.find(item=>item.id===form.id)?.sessionIds?.length;
+  if(type==='patients')return <>{input('name','Vollständiger Name',{required:true,maxLength:150})}<div className="formGrid">{input('email','E-Mail',{type:'email'})}{input('phone','Telefon (z. B. +491701234567)',{type:'tel'})}</div>{input('birth','Geburtsdatum',{type:'date',max:today})}{input('street','Straße und Hausnummer',{maxLength:160,autoComplete:'street-address'})}<div className="formGrid">{input('postcode','Postleitzahl',{maxLength:20,autoComplete:'postal-code'})}{input('city','Ort',{maxLength:100,autoComplete:'address-level2'})}</div>{input('country','Land',{maxLength:100,autoComplete:'country-name'})}{input('iban','Patienten-IBAN',{placeholder:'AT…',autoCapitalize:'characters',spellCheck:false})}{checkbox('Einwilligung für SMS-Erinnerungen liegt vor')}</>;
   return <>{select('patient','Patient',[<option key="" value="">Patient auswählen</option>,...patients.map(p=><option key={p.id} value={p.id}>{p.name}</option>)])}{!patients.length&&<p>Lege zuerst einen Patienten an.</p>}
-    {type==='appointments'?<><label>Terminart<input list="appointmentKinds" required value={form.title} onChange={e=>change('title',e.target.value)}/><datalist id="appointmentKinds"><option value="Einzeltherapie"/><option value="Erstgespräch"/><option value="Verlaufsgespräch"/></datalist></label><div className="formGrid">{input('date','Datum',{type:'date',required:true})}{input('time','Uhrzeit',{type:'time',required:true})}{input('duration','Dauer (Min.)',{type:'number',min:5,max:480,required:true})}{select('status','Status',statuses.map(s=><option key={s}>{s}</option>))}</div>{checkbox('SMS-Erinnerung für diesen Termin planen')}</>:<>
-      {input('title',type==='findings'?'Titel':'Leistung',{required:true})}<div className="formGrid">{input('date','Datum',{type:'date',required:true})}{type==='invoices'&&input('amount','Betrag (€)',{type:'number',min:0.01,max:1000000,step:0.01,required:true})}</div>
-      {type==='findings'?<label>Befund und Verlauf<textarea rows={6} value={form.notes} onChange={e=>change('notes',e.target.value)} required/></label>:select('status','Status',statuses.map(s=><option key={s}>{s}</option>))}
+    {type==='appointments'?<><div className="formGrid">{input('date','Datum',{type:'date',required:true})}{input('time','Uhrzeit',{type:'time',required:true})}{input('duration','Dauer (Min.)',{type:'number',min:5,max:480,required:true})}</div>{checkbox('Hausbesuch','houseVisit')}{checkbox('SMS-Erinnerung für diesen Termin planen')}</>:<>
+      {input('title',type==='findings'?'Titel':'Betreff',{required:true})}{type==='findings'&&input('date','Datum',{type:'date',required:true})}{type==='invoices'&&manualInvoice&&input('amount','Betrag (€)',{type:'number',min:0.01,max:1000000,step:0.01,required:true})}
+      {type==='invoices'&&form.patient&&<InvoiceSessionFields form={form} findings={findings} invoices={invoices} change={change}/>}
+      {type==='invoices'&&!manualInvoice&&<>
+        {select('positionMode','Positionen',Object.entries(positionModes).map(([key,label])=><option key={key} value={key}>{label}</option>))}
+        <InvoiceQuote api={api} invoice={form.id} patient={form.patient} sessionIds={form.sessionIds} mode={form.positionMode}/>
+      </>}
+      {type==='findings'&&<label>Befund und Verlauf<textarea rows={6} value={form.notes} onChange={e=>change('notes',e.target.value)} required/></label>}
     </>}
   </>;
+}
+function InvoiceSessionFields({form,findings,invoices,change}){
+  const selected=form.sessionIds||[];
+  const billed=invoicedSessionIds(invoices,form.patient,form.id);
+  const sessions=findings.filter(item=>isDocumentedSession(item,form.patient,today)&&(!billed.has(item.id)||selected.includes(item.id))).sort((a,b)=>order(b,a));
+  const missing=selected.filter(id=>!sessions.some(session=>session.id===id));
+  if(!sessions.length&&!missing.length)return <p>Für diesen Patienten sind keine unverrechneten Sitzungen verfügbar.</p>;
+  const allSelected=sessions.every(session=>selected.includes(session.id));
+  return <fieldset className="invoiceSessionOptions">
+    <legend>Sitzungen zur Verrechnung</legend>
+    <div><button type="button" className="outline small" onClick={()=>change('sessionIds',allSelected?[]:[...missing,...sessions.map(session=>session.id)])}>
+      {allSelected?'Auswahl aufheben':'Alle auswählen'}
+    </button></div>
+    {sessions.map(item=><label className="checkbox" key={item.id}>
+      <input type="checkbox" checked={selected.includes(item.id)} onChange={event=>change('sessionIds',event.target.checked?[...selected,item.id]:selected.filter(id=>id!==item.id))}/>
+      {short(item.date)}{item.time?' · '+item.time+' Uhr':''}{item.duration?' · '+item.duration+' min':''} · {therapyTypes[item.therapy||defaultTherapyType]}{item.houseVisit?' · Hausbesuch':''}
+    </label>)}
+    {missing.map(id=><label className="checkbox" key={id}>
+      <input type="checkbox" checked onChange={()=>change('sessionIds',selected.filter(item=>item!==id))}/>
+      Sitzung nicht mehr verfügbar
+    </label>)}
+  </fieldset>;
 }
 function GoogleExport({appointment:a}){
   if(!a.date||!a.time||!Number(a.duration))return null;
