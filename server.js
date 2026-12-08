@@ -325,19 +325,21 @@ app.post('/api/records/:type',(req,res)=>{
 });
 app.delete('/api/records/:type/:id',(req,res)=>{
   const {type,id}=req.params;
-  if(!sections.includes(type)||!get(req.db,type,id)) return res.sendStatus(404);
-  if(type==='patients'&&sections.slice(1).some(group=>records(req.db,group).some(item=>item.patient===id))) return res.status(409).json({error:'In dieser Patientenakte sind noch Einträge vorhanden.'});
+  if(!sections.includes(type))return res.sendStatus(404);
   req.db.exec('BEGIN IMMEDIATE');
   try{
-    if(type==='invoices'){
-      const invoice=get(req.db,type,id);
-      if(!invoice||!isDraftInvoice(invoice)){
-        req.db.exec('ROLLBACK');
-        return invoice?res.status(409).json({error:'Ausgestellte Rechnungen können nicht gelöscht werden.'}):res.sendStatus(404);
-      }
+    const entry=get(req.db,type,id);
+    if(!entry){req.db.exec('ROLLBACK');return res.sendStatus(404);}
+    if(type==='patients'&&req.db.prepare(`SELECT 1 FROM records
+      WHERE type IN ('findings','invoices') AND json_extract(body,'$.patient')=? LIMIT 1`).get(id)){
+      req.db.exec('ROLLBACK');
+      return res.status(409).json({error:'Diese Patientenakte enthält Verlaufseinträge oder Rechnungen und kann nicht gelöscht werden.'});
+    }
+    if(type==='invoices'&&!isDraftInvoice(entry)){
+      req.db.exec('ROLLBACK');
+      return res.status(409).json({error:'Ausgestellte Rechnungen können nicht gelöscht werden.'});
     }
     if(type==='findings'){
-      const entry=get(req.db,type,id);
       if(entry?.kind==='session'){
         const invoices=records(req.db,'invoices');
         const billed=invoicedSessionIds(invoices,entry.patient).has(id);
@@ -351,6 +353,10 @@ app.delete('/api/records/:type/:id',(req,res)=>{
     req.db.prepare('DELETE FROM records WHERE type=? AND id=?').run(type,id);
     if(type==='invoices')req.db.prepare('DELETE FROM bank_prepayments WHERE invoice=?').run(id);
     if(type==='patients'){
+      const appointmentIds=`SELECT id FROM records WHERE type='appointments' AND json_extract(body,'$.patient')=?`;
+      req.db.prepare(`DELETE FROM session_photos WHERE type='appointments' AND entry IN (${appointmentIds})`).run(id);
+      req.db.prepare(`DELETE FROM shipments WHERE appointment IN (${appointmentIds})`).run(id);
+      req.db.prepare(`DELETE FROM records WHERE id IN (${appointmentIds}) AND type='appointments'`).run(id);
       req.db.prepare('DELETE FROM photos WHERE patient=?').run(id);
       req.db.prepare('DELETE FROM questionnaire_responses WHERE patient=?').run(id);
       req.db.prepare('DELETE FROM questionnaire_invitations WHERE patient=?').run(id);
@@ -359,6 +365,7 @@ app.delete('/api/records/:type/:id',(req,res)=>{
       }
     }
     if(['appointments','findings'].includes(type)) req.db.prepare('DELETE FROM session_photos WHERE type=? AND entry=?').run(type,id);
+    if(type==='appointments')req.db.prepare('DELETE FROM shipments WHERE appointment=?').run(id);
     if(type==='findings') req.db.prepare("DELETE FROM questionnaire_responses WHERE json_extract(body,'$.entry')=?").run(id);
     req.db.exec('COMMIT');
   }catch(error){req.db.exec('ROLLBACK');throw error;}

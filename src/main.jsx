@@ -22,6 +22,7 @@ import {QuestionnaireBuilder,PatientQuestionnaires,PublicQuestionnaire} from './
 
 const nav=[['home','Übersicht',LayoutDashboard],['calendar','Kalender',CalendarDays],['patients','Patienten',Users],['findings','Befunde',FileText],['invoices','Rechnungen',Receipt],['reminders','Erinnerungen',Bell],['questionnaire','Anamnese-Fragebogen',ClipboardPen],['tariffs','Tarifverwaltung',Tags],['mail','Mail-Ausgang',Mail],['settings','Einstellungen',Settings]];
 const patientUrl=id=>'#patients/'+id;
+const canDeletePatient=(data,id)=>![...data.findings,...data.invoices].some(item=>item.patient===id);
 const currentRoute=()=>location.hash.slice(1);
 const titles={patients:'Patient',appointments:'Termin',findings:'Befund',invoices:'Rechnung'};
 const colors=['purple','mint','orange','blue','pink'];
@@ -373,8 +374,16 @@ function App(){
       notify({issue:'Rechnung ausgestellt.',cancel:'Beleg storniert.',credit:'Gutschrift ausgestellt.'}[action]);
     });
   }
+  function confirmPatientDeletion(item){
+    setError('');
+    setModal({confirm:{type:'patients',id:item.id,title:item.name}});
+  }
   function remove(type,id){
-    perform(async()=>{await api('records/'+type+'/'+id,'DELETE');await refresh();},()=>{setModal(null);notify('Eintrag gelöscht.');});
+    perform(async()=>{await api('records/'+type+'/'+id,'DELETE');await refresh();},()=>{
+      setModal(null);
+      if(type==='patients'&&patientId===id)navigate('patients');
+      notify(type==='patients'?'Patientenakte gelöscht.':'Eintrag gelöscht.');
+    });
   }
   function upload(event,id,type){
     const files=Array.from(event.target.files||[]);
@@ -461,7 +470,7 @@ function App(){
       <header className="topbar"><div className="crumb"><button className="iconBtn menuToggle" aria-label="Menü öffnen" onClick={()=>setMenu(true)}><Menu size={22}/></button><span>Praxis</span><ChevronRight size={14}/><b>{nav.find(item=>item[0]===page)?.[1]}</b></div><div className="topActions"><button className="searchButton" aria-label="Patienten suchen" onClick={()=>{setQuery('');setSearch(true);}}><Search size={17}/><span>Suche …</span><kbd>⌘ K</kbd></button><button className="iconBtn bell" aria-label="Erinnerungen öffnen" onClick={()=>navigate('reminders')}><Bell size={20}/><i/></button></div></header>
       <main>
         {page==='mail'?<SentMail api={api} Dialog={Dialog}/>:page==='tariffs'?<TariffSettings api={api} today={today}/>:page==='questionnaire'?<QuestionnaireBuilder api={api}/>:page==='patients'&&patientId&&patientView==='zahlungen'?<PatientPayments key={patientId} api={api} patientId={patientId} revision={data.invoices} openInvoice={item=>setModal({invoice:{...item,displayStatus:invoicePaymentStatus(item,item)}})}/>:page==='patients'&&patientId?<PatientPage key={protocolAppointment?protocolAppointment.id:patientId} protocolAppointment={protocolAppointment} patient={activePatient} data={data} refresh={refresh} edit={edit} bookAppointment={id=>{setError('');setModal({booking:id});}} openInvoice={item=>setModal({invoice:item})}
-          saveEntry={savePatientEntry}
+          saveEntry={savePatientEntry} removePatient={confirmPatientDeletion}
           removeEntry={item=>{setError('');setModal({confirm:{type:item.type,id:item.id,title:item.kind==='session'?'Sitzung vom '+short(item.date):item.title}});}}
           removeSessionPhoto={id=>perform(async()=>{await api('session-photos/'+id,'DELETE');await refresh();},()=>notify('Foto entfernt.'))}
           upload={upload} uploadPhoto={uploadPhoto} working={working} photoVersion={photoVersion}
@@ -511,13 +520,13 @@ function App(){
           await refresh();
         },()=>{setModal(null);notify('Termin vereinbart: '+short(date)+' um '+time+' Uhr.');})}/>
     </Dialog>}
-    {modal&&!modal.booking&&<Dialog title={modal.type?(modal.form.id?titles[modal.type]+' bearbeiten':{patients:'Patient hinzufügen',appointments:'Neuer Termin',findings:'Neuer Befund',invoices:'Neue Rechnung'}[modal.type]):invoice?invoiceTitle(invoice):modal.confirm?'Eintrag löschen':'Hilfe & Informationen'} onClose={()=>{setModal(null);setError('');}}>
+    {modal&&!modal.booking&&<Dialog title={modal.type?(modal.form.id?titles[modal.type]+' bearbeiten':{patients:'Patient hinzufügen',appointments:'Neuer Termin',findings:'Neuer Befund',invoices:'Neue Rechnung'}[modal.type]):invoice?invoiceTitle(invoice):modal.confirm?(modal.confirm.type==='patients'?'Patient löschen':'Eintrag löschen'):'Hilfe & Informationen'} onClose={()=>{setModal(null);setError('');}}>
       {error&&<p role="alert" className="error">{error}</p>}
       {modal.type&&<form className="recordForm" onSubmit={submit}>
         <RecordFields type={modal.type} form={modal.form} patients={data.patients} findings={data.findings} invoices={data.invoices}
           change={(key,value)=>setModal({...modal,form:{...modal.form,...(modal.type==='invoices'&&key==='patient'?{sessionIds:[]}:{}),[key]:value}})}/>
         {modal.type==='appointments'&&modal.form.id&&<GoogleExport appointment={modal.form}/>}
-        <div className="dialogActions">{modal.form.id&&<button type="button" className="danger iconBtn" aria-label="Eintrag löschen" onClick={()=>setModal({confirm:{type:modal.type,id:modal.form.id}})}><Trash2 size={18}/></button>}<button type="button" className="outline" onClick={()=>setModal(null)}>Abbrechen</button><button className="primary" disabled={working||modal.type!=='patients'&&!data.patients.length||modal.type==='invoices'&&(!modal.form.id||data.invoices.some(item=>item.id===modal.form.id&&item.sessionIds?.length))&&!modal.form.sessionIds.length} type="submit">{modal.type==='invoices'?'Entwurf speichern':'Speichern'}</button></div>
+        <div className="dialogActions">{modal.form.id&&(modal.type!=='patients'||canDeletePatient(data,modal.form.id))&&<button type="button" className="danger iconBtn" aria-label={modal.type==='patients'?'Patient löschen':'Eintrag löschen'} onClick={()=>modal.type==='patients'?confirmPatientDeletion(patient(modal.form.id)):setModal({confirm:{type:modal.type,id:modal.form.id}})}><Trash2 size={18}/></button>}<button type="button" className="outline" onClick={()=>setModal(null)}>Abbrechen</button><button className="primary" disabled={working||modal.type!=='patients'&&!data.patients.length||modal.type==='invoices'&&(!modal.form.id||data.invoices.some(item=>item.id===modal.form.id&&item.sessionIds?.length))&&!modal.form.sessionIds.length} type="submit">{modal.type==='invoices'?'Entwurf speichern':'Speichern'}</button></div>
       </form>}
       {invoice&&<>
         <div className="invoiceSummary">
@@ -545,7 +554,10 @@ function App(){
           <button type="button" ref={invoicePdfButton} className={draftInvoice?'outline':'primary'} aria-haspopup="dialog" onClick={()=>setModal({...modal,pdfOpen:true})}>PDF anzeigen</button>
         </div>}
       </>}
-      {modal.confirm&&<><p>Möchtest du {modal.confirm.title?<strong>„{modal.confirm.title}“ und die zugehörigen Anhänge</strong>:'diesen Eintrag'} dauerhaft löschen?</p><div className="dialogActions"><button className="outline" onClick={()=>setModal(null)}>Abbrechen</button><button className="primary dangerFill" disabled={working} onClick={()=>remove(modal.confirm.type,modal.confirm.id)}>Löschen</button></div></>}
+      {modal.confirm&&<>{modal.confirm.type==='patients'?<>
+        <p>Patientenakte von <strong>{modal.confirm.title}</strong> dauerhaft löschen?</p>
+        <p>Vorhandene Termine und ihre Anhänge werden mitgelöscht.</p>
+      </>:<p>Möchtest du {modal.confirm.title?<strong>„{modal.confirm.title}“ und die zugehörigen Anhänge</strong>:'diesen Eintrag'} dauerhaft löschen?</p>}<div className="dialogActions"><button className="outline" onClick={()=>setModal(null)}>Abbrechen</button><button className="primary dangerFill" disabled={working} onClick={()=>remove(modal.confirm.type,modal.confirm.id)}>Löschen</button></div></>}
       {modal.help&&<><p>Öffne unter <b>Patienten</b> eine Akte, um Fotos, Termine, Befunde und Rechnungen zu verwalten.</p><p>Unter <b>Einstellungen</b> findest du Google Kalender und SMS-Erinnerungen.</p>{account.demo&&<p className="demoNotice">Diese Demo ist für fiktive Daten vorgesehen.</p>}</>}
     </Dialog>}
     {invoice&&modal.pdfOpen&&<Dialog title={'PDF · '+invoiceTitle(invoice)} className="invoicePdfDialog" onClose={()=>{
@@ -565,7 +577,7 @@ const documentationKinds={
   anamnesis:{label:'Anamnese',icon:ClipboardList,color:'blue'},
   diagnosis:{label:'Hypothese/Diagnose',icon:Lightbulb,color:'orange'}
 };
-function PatientPage({patient,protocolAppointment,data,refresh,edit,bookAppointment,openInvoice,upload,uploadPhoto,removePhoto,saveEntry,removeEntry,removeSessionPhoto,working,photoVersion}){
+function PatientPage({patient,protocolAppointment,data,refresh,edit,bookAppointment,openInvoice,upload,uploadPhoto,removePhoto,saveEntry,removePatient,removeEntry,removeSessionPhoto,working,photoVersion}){
   const [newKind,setNewKind]=useState(protocolAppointment?'session':null);
   const newEntry=useRef(null);
   useEffect(()=>{
@@ -635,6 +647,7 @@ function PatientPage({patient,protocolAppointment,data,refresh,edit,bookAppointm
         {profilePhotoUrl?<button type="button" className="profilePhotoTrigger" aria-label="Profilfoto ansehen" onClick={event=>openPhoto(event,'profile')}><Avatar name={patient.name} photo={profilePhotoUrl}/></button>:<Avatar name={patient.name}/>}
         <div><h1>{patient.name}</h1><p>Aufgenommen am {short(patient.date)}</p></div>
         <button className="outline" onClick={()=>edit('patients',patient)}>Stammdaten bearbeiten</button>
+        {canDeletePatient(data,patient.id)&&<button type="button" className="outline danger" disabled={working} onClick={()=>removePatient(patient)}><Trash2 size={16}/> Patient löschen</button>}
       </div>
       <dl className="patientDetails">
         <div><dt>Telefon</dt><dd>{patient.phone?<a href={'tel:'+patient.phone}>{patient.phone}</a>:'—'}</dd></div>
