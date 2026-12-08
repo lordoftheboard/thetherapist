@@ -1,0 +1,63 @@
+# Praxisraum
+
+Responsiver Praxissoftware-MVP mit React, Express und SQLite. Die Demo enthält fiktive Daten.
+
+## Lokal starten
+
+Node.js 24 und npm werden benötigt.
+
+```sh
+npm ci
+npm run build
+npm start
+```
+
+Die Anwendung läuft auf http://localhost:3000. Für die React-Entwicklung kann parallel `npm run dev` gestartet werden. Vite leitet die API-Zugriffe an Port 3000 weiter.
+
+## Mandanten
+
+Jede registrierte Praxis erhält eine eigene SQLite-Datei unter `DATA_DIR` (Standard `./data`). Darin liegen Patienten, Fotos, Befunde, Rechnungen, Termine und Integrationseinstellungen. Eine zentrale SQLite-Datei speichert Praxiszuordnungen, Anmeldedaten und Sitzungen. Die API ermittelt die Praxis ausschließlich über die serverseitig geprüfte Sitzung. Die Praxiskennung wird nur bei der Anmeldung ausgewertet. Jede Demo-Sitzung bekommt eine eigene befüllte Datenbank.
+
+Eine Praxis kann über die Kommandozeile provisioniert werden. `PRACTICE_PASSWORD` vorher aus einem Secret-Store bereitstellen oder interaktiv in die Umgebung laden.
+
+```sh
+npm start -- create praxis-nord "Praxis Nord" praxisleitung
+```
+
+Beim Betrieb mit Praxis-Login `DEMO=0` und `PUBLIC_URL=https://praxis.example.de` setzen. Für lokale Tests ist `http://localhost:3000` zulässig. Der HTTPS-Endpunkt muss extern bereitgestellt werden. In diesem MVP gibt es einen Praxiszugang pro Mandant und serverseitig provisionierte Praxen.
+
+## Google Kalender
+
+Die Kalenderansicht kann Belegt-Zeiten aus dem primären Google-Kalender anzeigen. Dafür in Google Cloud die Calendar API aktivieren und einen OAuth-Webclient mit der Redirect-URI `PUBLIC_URL/api/google/callback` anlegen. Die Servervariablen `GOOGLE_CLIENT_ID` und `GOOGLE_CLIENT_SECRET` setzen. Anschließend die Verbindung in den Einstellungen der jeweiligen Praxis herstellen. Google erhält bei dieser Funktion keine Patientendaten. Über einen separaten Link im Termindialog kann ein neutral beschrifteter Termin manuell in Google Kalender gespeichert werden.
+
+Der Server benötigt Netzwerkzugriff auf `oauth2.googleapis.com` und `www.googleapis.com`. Bei einem OAuth-Client im Testmodus kann Google die Gültigkeit von Refresh-Tokens begrenzen.
+
+## SMS-Erinnerungen
+
+`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` und `TWILIO_FROM` als Servervariablen setzen. Der Server benötigt Zugriff auf `api.twilio.com`. Dann den Versand pro Praxis in den Einstellungen aktivieren. Eine Erinnerung erfordert eine internationale Telefonnummer, dokumentierte SMS-Einwilligung in der Patientenakte sowie einen bestätigten Termin mit aktivierter Erinnerung.
+
+Der Hintergrundjob prüft einmal pro Minute bestätigte Termine innerhalb der kommenden 24 Stunden. Eine SMS enthält Datum und Uhrzeit. Der Status „An Anbieter übergeben“ bestätigt die Annahme durch Twilio. Der Job versucht pro Termin maximal einen Versand. Ein unklarer Status wird angezeigt und erfordert Prüfung beim Anbieter. Für laufende Erinnerungen muss der Server durchgehend laufen.
+
+## Umfang des MVP
+
+Die Rechnungsansicht unterstützt Beträge, Rechnungsnummern, Zahlungsstatus und einfachen Druck. Für rechtskonforme Rechnungen und E-Rechnungen fehlen Pflichtangaben und Exportformate.
+
+Getrennte SQLite-Dateien trennen die Praxisdaten auf Datenbankebene. Die Anwendung und ihr Dateisystem werden gemeinsam betrieben. Vor Nutzung mit echten Gesundheitsdaten sind unter anderem Rollen und MFA, geschützte Backups mit Wiederherstellungstests, Protokollierung von Zugriffen, Verschlüsselung gespeicherter Daten und OAuth-Tokens, ein Löschkonzept sowie die Datenschutzprüfung der Betriebsumgebung und Auftragsverarbeiter erforderlich. Praxisübergreifende Provisionierung und Abrechnung erfolgen in diesem MVP außerhalb der App.
+
+## Anamnese-Scans und Schrifterkennung
+
+Bestehende Anamnese-Scans bleiben als Bilder in der Patientenakte verfügbar. Die Scan- und OCR-Schnittstellen speichern Originaldateien und erkannten Text getrennt.
+
+Die automatische Erkennung verwendet das kostenlose Open-Source-Programm Tesseract lokal auf dem App-Server. Installiere Tesseract mit den Sprachdaten Deutsch und Englisch, z. B. unter Debian mit den Paketen `tesseract-ocr`, `tesseract-ocr-deu` und `tesseract-ocr-eng`. Alternativ können die Sprachdateien `deu.traineddata` und `eng.traineddata` in `DATA_DIR/tessdata` oder im Verzeichnis `OCR_TESSDATA_DIR` hinterlegt werden. Tesseract muss im Suchpfad des Servers verfügbar sein. API-Schlüssel und Internetzugang sind für die Erkennung nicht erforderlich.
+
+Die Erkennung liefert Freitext für beliebige Vorlagen. Tesseract ist auf Druckschrift ausgelegt und kann Handschrift nur eingeschränkt erkennen. Bei fehlender Installation, Erkennungsfehlern oder leeren Ergebnissen bleiben Original und manuelle Texteingabe verfügbar.
+
+## Digitaler Anamnese-Fragebogen
+
+Unter **Verwaltung → Anamnese-Fragebogen** liegt eine bearbeitbare Vorlage pro Praxis. Die Startvorlage ist aus dem bereitgestellten Physiotherapie-Fragebogen abgeleitet und verwendet dessen Körpergrafik. Fragetypen sind Freitext, Einfachauswahl, Mehrfachauswahl und Bildmarkierung. Zu einer Markierungsfrage können bis zu acht Bilder hinzugefügt werden. Bildkoordinaten werden relativ zur Darstellung gespeichert, damit sie auch auf unterschiedlichen Bildschirmgrößen an derselben Stelle erscheinen.
+
+Im Verlauf der Patientenakte kann die Praxis den Fragebogen selbst ausfüllen oder einen Patientenlink erstellen. Der Link ist sieben Tage gültig und nach der ersten erfolgreichen Abgabe verbraucht. Er enthält einen zufälligen Zugriffsschlüssel und gibt ausschließlich die für den Link eingefrorene Fragebogenvorlage frei. Die Antworten werden der zugeordneten Patientenakte in der jeweiligen Mandantendatenbank zugewiesen. Bereits gespeicherte Antworten behalten die Vorlage, mit der sie erfasst wurden. Links werden in der Praxisoberfläche zum Kopieren angezeigt und von der Anwendung nicht versendet.
+
+Für Patienten außerhalb des Cloud-Arbeitsbereichs wird eine erreichbare HTTPS-Installation benötigt. Die private Cloud-Vorschau ist zum Testen vorgesehen.
+
+Beim Speichern wird eine gezeichnete Unterschrift verlangt. Die Anwendung erzeugt lokal eine Kurzfassung mit beantworteten Fragen und eine Langfassung mit allen Fragen als PDF. Beide enthalten die Unterschrift und gegebenenfalls markierte Körperbilder. Gleichzeitig wird eine Anamnese mit den Antworten im Verlauf angelegt. Die PDFs und einzelnen Schmerzbild-Dateien erscheinen direkt am Anamnese-Eintrag sowie in der Sidebar unter **Sitzungsfotos**.
