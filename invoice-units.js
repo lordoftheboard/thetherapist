@@ -22,6 +22,12 @@ export function compareInvoicesDescending(a,b){
 
 export const isIssuedInvoice=invoice=>['Offen','Bezahlt'].includes(invoice.status);
 
+export function receivableInvoices(invoices){
+  const issued=invoices.filter(isIssuedInvoice);
+  const credited=new Set(issued.filter(invoice=>invoice.creditFor).map(invoice=>invoice.creditFor));
+  return issued.filter(invoice=>!invoice.creditFor&&!credited.has(invoice.id));
+}
+
 export function invoicedSessionIds(invoices,patientId,skipInvoice){
   const active=invoices.filter(invoice=>invoice.patient===patientId&&invoice.id!==skipInvoice&&isIssuedInvoice(invoice));
   const credited=new Set(active.filter(invoice=>invoice.creditFor).map(invoice=>invoice.creditFor));

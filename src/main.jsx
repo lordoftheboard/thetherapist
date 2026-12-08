@@ -5,7 +5,7 @@ import {InvoicePreview} from './invoice-preview.jsx';
 import {InvoiceSettings} from './invoice-settings.jsx';
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ClipboardPen, SwitchCamera, MessagesSquare, ClipboardList, Lightbulb, Activity, ArrowRight, Bell, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, LayoutDashboard, LogOut, Mail, Menu, Plus, Receipt, Search, Settings, Users, X, CalendarCheck, MoveUpRight, CircleHelp, PanelTop, Upload, Tags, Trash2} from 'lucide-react';
+import {ClipboardPen, SwitchCamera, MessagesSquare, ClipboardList, Lightbulb, Landmark, Activity, ArrowRight, Bell, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, LayoutDashboard, LogOut, Mail, Menu, Plus, Receipt, Search, Settings, Users, X, CalendarCheck, MoveUpRight, CircleHelp, PanelTop, Upload, Tags, Trash2} from 'lucide-react';
 import '@fontsource/inter/latin-400.css';
 import '@fontsource/inter/latin-500.css';
 import '@fontsource/inter/latin-600.css';
@@ -15,12 +15,12 @@ import '@fontsource/manrope/latin-700.css';
 import '@fontsource/manrope/latin-800.css';
 import './style.css';
 import {compareInvoicesDescending,invoiceState,invoiceTitle,isDraftInvoice,isIssuedInvoice,invoicedSessionIds,draftSessionIds,isDocumentedSession,sessionDurations,defaultSessionDuration,sessionStart} from '../invoice-units.js';
-import {BankSettings, OutstandingCard, PatientBalance, PatientPayments, formatCents, invoicePaymentStatus, usePatientInvoiceSummary} from './banking.jsx';
+import {BankSettings, OutstandingCard, PatientBalance, PatientPayments, PaymentReceipts, formatCents, invoicePaymentStatus, usePatientInvoiceSummary} from './banking.jsx';
 import {defaultTherapyType,therapyTypes,positionModes} from '../tariff-types.js';
 import {TariffSettings,InvoicePositionTable,InvoiceQuote} from './tariffs.jsx';
 import {QuestionnaireBuilder,PatientQuestionnaires,PublicQuestionnaire} from './questionnaire.jsx';
 
-const nav=[['home','Übersicht',LayoutDashboard],['calendar','Kalender',CalendarDays],['patients','Patienten',Users],['findings','Befunde',FileText],['invoices','Rechnungen',Receipt],['reminders','Erinnerungen',Bell],['questionnaire','Anamnese-Fragebogen',ClipboardPen],['tariffs','Tarifverwaltung',Tags],['mail','Mail-Ausgang',Mail],['settings','Einstellungen',Settings]];
+const nav=[['home','Übersicht',LayoutDashboard],['calendar','Kalender',CalendarDays],['patients','Patienten',Users],['findings','Befunde',FileText],['invoices','Rechnungen',Receipt],['receipts','Zahlungseingänge',Landmark],['reminders','Erinnerungen',Bell],['questionnaire','Anamnese-Fragebogen',ClipboardPen],['tariffs','Tarifverwaltung',Tags],['mail','Mail-Ausgang',Mail],['settings','Einstellungen',Settings]];
 const patientUrl=id=>'#patients/'+id;
 const canDeletePatient=(data,id)=>![...data.findings,...data.invoices].some(item=>item.patient===id);
 const currentRoute=()=>location.hash.slice(1);
@@ -469,7 +469,7 @@ function App(){
     <div className="appMain">
       <header className="topbar"><div className="crumb"><button className="iconBtn menuToggle" aria-label="Menü öffnen" onClick={()=>setMenu(true)}><Menu size={22}/></button><span>Praxis</span><ChevronRight size={14}/><b>{nav.find(item=>item[0]===page)?.[1]}</b></div><div className="topActions"><button className="searchButton" aria-label="Patienten suchen" onClick={()=>{setQuery('');setSearch(true);}}><Search size={17}/><span>Suche …</span><kbd>⌘ K</kbd></button><button className="iconBtn bell" aria-label="Erinnerungen öffnen" onClick={()=>navigate('reminders')}><Bell size={20}/><i/></button></div></header>
       <main>
-        {page==='mail'?<SentMail api={api} Dialog={Dialog}/>:page==='tariffs'?<TariffSettings api={api} today={today}/>:page==='questionnaire'?<QuestionnaireBuilder api={api}/>:page==='patients'&&patientId&&patientView==='zahlungen'?<PatientPayments key={patientId} api={api} patientId={patientId} revision={data.invoices} openInvoice={item=>setModal({invoice:{...item,displayStatus:invoicePaymentStatus(item,item)}})}/>:page==='patients'&&patientId?<PatientPage key={protocolAppointment?protocolAppointment.id:patientId} protocolAppointment={protocolAppointment} patient={activePatient} data={data} refresh={refresh} edit={edit} bookAppointment={id=>{setError('');setModal({booking:id});}} openInvoice={item=>setModal({invoice:item})}
+        {page==='receipts'?<PaymentReceipts api={api} Dialog={Dialog} patients={data.patients}/>:page==='mail'?<SentMail api={api} Dialog={Dialog}/>:page==='tariffs'?<TariffSettings api={api} today={today}/>:page==='questionnaire'?<QuestionnaireBuilder api={api}/>:page==='patients'&&patientId&&patientView==='zahlungen'?<PatientPayments key={patientId} api={api} patientId={patientId} revision={data.invoices} openInvoice={item=>setModal({invoice:{...item,displayStatus:invoicePaymentStatus(item,item)}})}/>:page==='patients'&&patientId?<PatientPage key={protocolAppointment?protocolAppointment.id:patientId} protocolAppointment={protocolAppointment} patient={activePatient} data={data} refresh={refresh} edit={edit} bookAppointment={id=>{setError('');setModal({booking:id});}} openInvoice={item=>setModal({invoice:item})}
           saveEntry={savePatientEntry} removePatient={confirmPatientDeletion}
           removeEntry={item=>{setError('');setModal({confirm:{type:item.type,id:item.id,title:item.kind==='session'?'Sitzung vom '+short(item.date):item.title}});}}
           removeSessionPhoto={id=>perform(async()=>{await api('session-photos/'+id,'DELETE');await refresh();},()=>notify('Foto entfernt.'))}

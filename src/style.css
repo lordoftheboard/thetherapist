@@ -460,7 +460,6 @@ button.markableImage { cursor: crosshair; touch-action: manipulation; }
   .bankSettings > .panelHead { flex-wrap: wrap; }
   .outstandingTotal { font-size: 14px; }
 }
-.prepaymentSelect { display: block; margin-top: 5px; max-width: 100%; padding: 5px 6px; border: 1px solid var(--border); border-radius: 6px; background: #fff; font: inherit; font-size: 11px; }
 .patientBalance { margin: 0 0 14px; }
 .patientBalance dl { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; margin: 0; }
 .patientBalance dl > div { min-width: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: 9px; background: #faf8fe; }
@@ -521,3 +520,9 @@ button.markableImage { cursor: crosshair; touch-action: manipulation; }
 .mailMeta dt { font-size: 12px; color: var(--muted); }
 .mailMeta dd { margin: 0; overflow-wrap: anywhere; }
 dialog .mailBody { white-space: pre-wrap; overflow-wrap: anywhere; color: inherit; }
+
+.receiptFilters { display: grid; gap: 12px; padding: 16px; }
+.receiptImport { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.receiptImport > label:not(.upload) { display: grid; gap: 4px; font-size: 13px; }
+.receiptImport input[type="search"], .receiptImport input[type="date"], .receiptImport select { min-width: 175px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: white; }
+.receiptAssignment, .receiptPagination { margin-top: 12px; }

@@ -41,6 +41,11 @@ export function PatientBalance({data,error,unbilledUnits}){
   </section>;
 }
 
+async function uploadCsv(api,account,file){
+  if(file.size>5*1024*1024)throw Error('Die CSV-Datei darf höchstens 5 MB groß sein.');
+  return api('banking/accounts/'+encodeURIComponent(account.id)+'/import','POST',file.slice(0,file.size,'text/csv'));
+}
+
 export function BankSettings({api}){
   const {data,setData,error,setError}=useGet(api,'banking/accounts');
   const [draft,setDraft]=useState(null), [busy,setBusy]=useState(false), [summary,setSummary]=useState(null);
@@ -55,8 +60,7 @@ export function BankSettings({api}){
     event.target.value='';
     if(!file)return;
     perform(async()=>{
-      if(file.size>5*1024*1024)throw Error('Die CSV-Datei darf höchstens 5 MB groß sein.');
-      const result=await api('banking/accounts/'+account.id+'/import','POST',file.slice(0,file.size,'text/csv'));
+      const result=await uploadCsv(api,account,file);
       setSummary({account:account.label,...result});
     });
   }
@@ -105,34 +109,26 @@ export function OutstandingCard({items,error}){
   </section>;
 }
 
-function BookingTable({items,openInvoices=[],assign,busy}){
-  return <div className="tableScroll"><table><thead><tr><th>Datum / Praxiskonto</th><th>Buchung</th><th>Betrag</th><th>Rechnungszuordnung</th></tr></thead><tbody>
+function PaymentAllocations({item}){
+  return <>
+    {item.allocations.map(allocation=><small className="bankCellSecondary" key={allocation.invoice}>{allocation.invoice} · {formatCents(allocation.cents)}</small>)}
+    {item.unallocatedCents>0&&<small className="bankCellSecondary">{formatCents(item.unallocatedCents)} Guthaben</small>}
+  </>;
+}
+
+function BookingTable({items}){
+  return <div className="tableScroll"><table><thead><tr><th>Datum / Praxiskonto</th><th>Buchung</th><th>Betrag</th><th>Anrechnung</th></tr></thead><tbody>
     {items.map(item=><tr key={item.account+':'+item.id}>
       <td>{formatDate(item.date)}<small className="bankCellSecondary">{item.accountLabel}</small></td>
       <td>{item.name&&<strong className="bankCellSecondary">{item.name}</strong>}{item.purpose||'—'}{item.ibans.length>0&&<small className="bankCellSecondary">{item.ibans.join(', ')}</small>}</td>
       <td className="bankAmount">{formatCents(item.cents,item.currency)}</td>
-      <td>{item.allocations.length?item.allocations.map(allocation=><small className="bankCellSecondary" key={allocation.invoice}>{allocation.invoice} · {formatCents(allocation.cents)}</small>):item.beforeInvoice?'Vor Rechnungsdatum':item.unallocatedCents?'Nicht verrechnet':'—'}
-        {item.unallocatedCents>0&&item.allocations.length>0&&<small className="bankCellSecondary">{formatCents(item.unallocatedCents)} nicht verrechnet</small>}
-        {assign&&item.beforeInvoice&&openInvoices.length>0&&<select className="prepaymentSelect" aria-label="Als Vorauszahlung zuordnen" value="" disabled={busy} onChange={event=>{if(event.target.value)assign(item,event.target.value);}}>
-          <option value="">Als Vorauszahlung zuordnen</option>
-          {openInvoices.map(invoice=><option key={invoice.id} value={invoice.id}>{invoice.number} · {formatCents(invoice.openCents)} offen</option>)}
-        </select>}
-        {assign&&item.manualInvoice&&<button className="outline small" type="button" disabled={busy} onClick={()=>assign(item,null)}>Vorauszahlung lösen</button>}
-      </td>
+      <td>{item.allocations.length||item.unallocatedCents>0?<PaymentAllocations item={item}/>:'—'}</td>
     </tr>)}
   </tbody></table></div>;
 }
 
 export function PatientPayments({patientId,api,openInvoice,revision}){
-  const {data,error,setData}=useGet(api,'banking/patients/'+patientId,revision);
-  const [busy,setBusy]=useState(false), [assignmentError,setAssignmentError]=useState('');
-  async function assign(item,invoice){
-    setBusy(true);setAssignmentError('');
-    try{setData(await api('banking/patients/'+patientId+'/prepayments','PUT',{account:item.account,booking:item.id,invoice}));}
-    catch(cause){setAssignmentError(cause.message);}
-    finally{setBusy(false);}
-  }
-  const earlier=data?.bookings.filter(item=>item.beforeInvoice).length||0;
+  const {data,error}=useGet(api,'banking/patients/'+patientId,revision);
   return <>
     <a className="backLink" href={'#patients/'+patientId}><ChevronLeft size={17}/> Zur Patientenakte</a>
     <div className="pageHead"><div><h1>{data?.name||'Zahlungen'}</h1><p>Rechnungen und zugeordnete Buchungen</p></div>{data&&<strong className="outstandingTotal">{formatCents(data.openCents)} offen</strong>}</div>
@@ -146,10 +142,160 @@ export function PatientPayments({patientId,api,openInvoice,revision}){
         </tbody></table></div>:<p className="empty">Keine Rechnungen vorhanden.</p>}
       </section>
       <section className="panel" aria-label="Zugeordnete Buchungen">
-        <div className="panelHead"><div><h2>Zugeordnete Buchungen</h2>{earlier>0&&<p>{earlier===1?'Eine Gutschrift liegt':'Gutschriften liegen'} vor dem Rechnungsdatum. Bei Bedarf kannst du sie als Vorauszahlung zuordnen.</p>}</div></div>
-        {assignmentError&&<p className="error bankMessage" role="alert">{assignmentError}</p>}
-        {data.bookings.length?<BookingTable items={data.bookings} openInvoices={data.invoices.filter(invoice=>invoice.openCents>0)} assign={assign} busy={busy}/>:<p className="empty">Keine Buchungen zugeordnet.</p>}
+        <div className="panelHead"><h2>Zugeordnete Buchungen</h2></div>
+        {data.bookings.length?<BookingTable items={data.bookings}/>:<p className="empty">Keine Buchungen zugeordnet.</p>}
       </section>
     </div>}
+  </>;
+}
+
+export function PaymentReceipts({api,Dialog,patients}){
+  const [query,setQuery]=useState('');
+  const [purpose,setPurpose]=useState('');
+  const [from,setFrom]=useState('');
+  const [to,setTo]=useState('');
+  const [all,setAll]=useState(false);
+  const [offset,setOffset]=useState(0);
+  const [revision,setRevision]=useState(0);
+  const [accountId,setAccountId]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState('');
+  const [mutationError,setMutationError]=useState('');
+  const [selected,setSelected]=useState(null);
+  const [patientId,setPatientId]=useState('');
+  const [marked,setMarked]=useState(new Set());
+  const [pendingDeletion,setPendingDeletion]=useState(null);
+  const {data:accountData,error:accountError}=useGet(api,'banking/accounts');
+  const filters={q:query,purpose,from,to,all:all?'1':'0'};
+  const endpoint='banking/receipts?'+new URLSearchParams({...filters,offset});
+  const {data,error}=useGet(api,endpoint,revision);
+  useEffect(()=>setMarked(new Set()),[endpoint]);
+  const keyOf=item=>item.account+':'+item.id;
+  const incoming=data?.rows.filter(item=>item.cents>0)||[];
+  const toDelete=incoming.filter(item=>marked.has(keyOf(item)));
+  const allMarked=incoming.length>0&&toDelete.length===incoming.length;
+  function markReceipt(item,checked){
+    setMarked(previous=>{
+      const next=new Set(previous);
+      if(checked)next.add(keyOf(item));
+      else next.delete(keyOf(item));
+      return next;
+    });
+  }
+  const accounts=accountData?.accounts||[];
+  const account=accounts.find(item=>item.id===accountId)||accounts[0];
+
+  async function perform(task,completed){
+    if(busy)return;
+    setBusy(true);setMutationError('');setNotice('');
+    try{
+      const message=await task();
+      setOffset(0);setRevision(value=>value+1);setNotice(message);completed?.();
+    }catch(cause){setMutationError(cause.message);}
+    finally{setBusy(false);}
+  }
+  function update(item,action){
+    perform(async()=>{
+      await api('banking/receipts/assignment','PUT',{account:item.account,booking:item.id,action,patient:action==='assign'?patientId:undefined});
+      return {assign:'Zahlung dem Patienten zugeordnet.',unlink:'Zuordnung gelöst.',automatic:'Automatische Zuordnung aktiviert.'}[action];
+    },()=>setSelected(null));
+  }
+  return <>
+    <div className="pageHead"><div><h1>Zahlungseingänge</h1><p>Buchungen Patienten zuordnen. Zahlungen werden ab Rechnungsdatum angerechnet, beginnend mit der ältesten offenen Rechnung.</p></div></div>
+    <section className="panel receiptPanel" aria-label="CSV-Import und Zahlungseingänge">
+      <div className="receiptFilters">
+        {account?<div className="receiptImport">
+          <label>Praxiskonto<select value={account.id} onChange={event=>setAccountId(event.target.value)} disabled={busy}>
+            {accounts.map(item=><option key={item.id} value={item.id}>{item.label}</option>)}
+          </select></label>
+          <label className="primary small upload"><Upload size={15}/> CSV hochladen<input type="file" accept=".csv,text/csv,text/plain" aria-label="CSV hochladen" disabled={busy} onChange={event=>{
+            const file=event.target.files?.[0];
+            event.target.value='';
+            if(file)perform(async()=>{
+              const result=await uploadCsv(api,account,file);
+              return result.imported+' neue Buchungen, '+result.duplicates+' bereits vorhanden, '+result.invalid+' ungültige Zeilen.';
+            });
+          }}/></label>
+        </div>:accountData&&<p>Für den CSV-Import ist ein Praxiskonto erforderlich. <a className="patientLink" href="#settings">Zu den Einstellungen</a></p>}
+        <div className="receiptImport">
+          <label>Volltextsuche im CSV<input type="search" maxLength={250} value={query} onChange={event=>{setQuery(event.target.value);setOffset(0);}} placeholder="Buchungstext, Name, Referenz …"/></label>
+          <label>Buchungsart<select value={all?'all':'incoming'} onChange={event=>{setAll(event.target.value==='all');setOffset(0);}}>
+            <option value="incoming">Zahlungseingänge</option><option value="all">Alle CSV-Buchungen</option>
+          </select></label>
+        </div>
+        <div className="receiptImport">
+          <label>Datum von<input type="date" value={from} max={to||undefined} onChange={event=>{setFrom(event.target.value);setOffset(0);}}/></label>
+          <label>Datum bis<input type="date" value={to} min={from||undefined} onChange={event=>{setTo(event.target.value);setOffset(0);}}/></label>
+          <label>Buchungstext<input type="search" maxLength={250} value={purpose} onChange={event=>{setPurpose(event.target.value);setOffset(0);}}/></label>
+          <button type="button" className="outline small" disabled={busy||!!(from&&to&&from>to)} onClick={()=>perform(async()=>{
+            const result=await api('banking/receipts/automatic','POST',filters);
+            const reasons=[
+              [result.beforeInvoice,'vor dem Rechnungsdatum'],
+              [result.noOpenInvoice,'ohne offene Rechnung']
+            ].filter(([count])=>count).map(([count,label])=>count+' '+label);
+            return result.checked+' geprüft, '+result.matched+' automatisch zugeordnet, '+result.protected+' manuelle Entscheidungen beibehalten.'+
+              (reasons.length?' Ohne Anrechnung: '+reasons.join(', ')+'.':'');
+          })}>Automatische Zuordnung</button>
+          <button type="button" className="outline small danger" disabled={busy||!toDelete.length} onClick={()=>{
+            setMutationError('');setPendingDeletion(toDelete.map(item=>({account:item.account,booking:item.id})));
+          }}>Zahlungseingänge löschen{toDelete.length?' ('+toDelete.length+')':''}</button>
+        </div>
+      </div>
+      {(error||accountError||(!selected&&!pendingDeletion&&mutationError))&&<p className="error bankMessage" role="alert">{error||accountError||mutationError}</p>}
+      {notice&&<p className="bankMessage bankImportSummary" role="status">{notice}</p>}
+      {data?.rows.length?<div className="tableScroll"><table><thead><tr><th><input type="checkbox" aria-label="Alle Zahlungseingänge auf dieser Seite auswählen" checked={allMarked}
+        disabled={busy||!incoming.length} onChange={event=>setMarked(event.target.checked?new Set(incoming.map(keyOf)):new Set())}/></th><th>Datum und Konto</th><th>Buchung</th><th>Betrag</th><th>Zuordnung</th><th>Aktionen</th></tr></thead>
+        <tbody>{data.rows.map(item=><tr key={keyOf(item)}>
+          <td>{item.cents>0&&<input type="checkbox" aria-label={'Zahlung vom '+formatDate(item.date)+' auswählen'+(item.purpose?' · '+item.purpose:'')}
+            checked={marked.has(keyOf(item))} disabled={busy} onChange={event=>markReceipt(item,event.target.checked)}/>}</td>
+          <td>{formatDate(item.date)}<small className="bankCellSecondary">{item.accountLabel}</small></td>
+          <td>{item.name&&<strong className="bankCellSecondary">{item.name}</strong>}{item.purpose||'—'}{item.ibans.length>0&&<small className="bankCellSecondary">{item.ibans.join(', ')}</small>}</td>
+          <td className="bankAmount">{formatCents(item.cents,item.currency)}</td>
+          <td>{item.patientName?<a className="patientLink" href={'#patients/'+item.patientId}>{item.patientName}</a>:'Nicht zugeordnet'}
+            <PaymentAllocations item={item}/>
+            {item.noPriorInvoice&&<small className="bankCellSecondary">{item.oldestOpenInvoiceDate
+              ?'Älteste offene Rechnung vom '+formatDate(item.oldestOpenInvoiceDate)
+              :'Keine offene Rechnung'}</small>}
+            {item.override==='unassigned'&&<small className="bankCellSecondary">Manuell gelöst</small>}
+            {item.override==='patient'&&!item.patientId&&<small className="bankCellSecondary">Patient nicht mehr verfügbar</small>}
+          </td>
+          <td>{item.cents>0&&<div className="therapyEntryActions">
+            <button type="button" className="outline small" disabled={busy} onClick={()=>{
+              setMutationError('');setPatientId(item.patientId||'');setSelected(item);
+            }}>Patient zuordnen</button>
+            {(item.patientId||item.override==='patient')&&<button type="button" className="outline small" disabled={busy} onClick={()=>update(item,'unlink')}>Zuordnung lösen</button>}
+            {item.override&&<button type="button" className="outline small" disabled={busy} onClick={()=>update(item,'automatic')}>Automatisch zuordnen</button>}
+          </div>}</td>
+        </tr>)}</tbody>
+      </table></div>:<p className="empty">{data?'Keine passenden Buchungen gefunden.':'Buchungen werden geladen …'}</p>}
+      {data?.total>50&&<div className="invoicePdfNavigation receiptPagination">
+        <button type="button" className="outline small" disabled={offset===0} onClick={()=>setOffset(value=>Math.max(0,value-50))}>Zurück</button>
+        <span>{offset+1}–{Math.min(data.total,offset+50)} von {data.total}</span>
+        <button type="button" className="outline small" disabled={offset+50>=data.total} onClick={()=>setOffset(value=>value+50)}>Weiter</button>
+      </div>}
+    </section>
+    {pendingDeletion&&<Dialog title="Zahlungseingänge löschen" onClose={()=>{if(!busy){setPendingDeletion(null);setMutationError('');}}}>
+      <p>{pendingDeletion.length===1?'Den ausgewählten Zahlungseingang dauerhaft löschen?':pendingDeletion.length+' ausgewählte Zahlungseingänge dauerhaft löschen?'}</p>
+      <p>Zugehörige Zuordnungen werden entfernt und offene Rechnungsbeträge neu berechnet.</p>
+      {mutationError&&<p className="error" role="alert">{mutationError}</p>}
+      <div className="dialogActions">
+        <button type="button" className="outline" disabled={busy} onClick={()=>{setPendingDeletion(null);setMutationError('');}}>Abbrechen</button>
+        <button type="button" className="primary dangerFill" disabled={busy} onClick={()=>perform(async()=>{
+          const result=await api('banking/receipts','DELETE',{bookings:pendingDeletion});
+          return result.deleted===1?'Zahlungseingang gelöscht.':result.deleted+' Zahlungseingänge gelöscht.';
+        },()=>{setPendingDeletion(null);setMarked(new Set());})}>Löschen</button>
+      </div>
+    </Dialog>}
+    {selected&&<Dialog title="Zahlung einem Patienten zuordnen" onClose={()=>{if(!busy){setMutationError('');setSelected(null);}}}>
+      <p>{formatDate(selected.date)} · {formatCents(selected.cents,selected.currency)}{selected.purpose?' · '+selected.purpose:''}</p>
+      <form className="recordForm receiptAssignment" onSubmit={event=>{event.preventDefault();update(selected,'assign');}}>
+        <label>Patient<select required value={patientId} disabled={busy} onChange={event=>setPatientId(event.target.value)}>
+          <option value="">Patient auswählen</option>
+          {patients.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
+        </select></label>
+        {mutationError&&<p className="error" role="alert">{mutationError}</p>}
+        <div className="dialogActions"><button type="button" className="outline" disabled={busy} onClick={()=>{setMutationError('');setSelected(null);}}>Abbrechen</button><button type="submit" className="primary" disabled={busy||!patientId}>Zuordnung speichern</button></div>
+      </form>
+    </Dialog>}
   </>;
 }

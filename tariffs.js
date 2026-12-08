@@ -47,7 +47,7 @@ export function sessionPricer(db){
 export function priceSessions(db,sessions){
   if(sessions.some(session=>!session))throw new TariffError('Mindestens eine ausgewählte Sitzung ist nicht mehr verfügbar.');
   const price=sessionPricer(db);
-  const positions=[...sessions].sort((a,b)=>a.date.localeCompare(b.date)||a.id.localeCompare(b.id)).map(price);
+  const positions=[...sessions].sort((a,b)=>(a.date+(a.time||'')).localeCompare(b.date+(b.time||''))||a.id.localeCompare(b.id)).map(price);
   return {positions,totalCents:totalForPositions(positions)};
 }
 export const totalForPositions=positions=>positions.reduce((sum,unit)=>sum+unit.priceCents+unit.houseCents,0);

@@ -5,7 +5,7 @@ import {registerInvoicePdf} from './invoice-pdf.js';
 import {tariffSchema,seedRates,registerTariffs,priceSessions,TariffError} from './tariffs.js';
 import {therapyTypes,defaultTherapyType,positionModes} from './tariff-types.js';
 import {isDraftInvoice,invoicedSessionIds,draftSessionIds,isDocumentedSession,sessionDurations,defaultSessionDuration,sessionStart} from './invoice-units.js';
-import {bankingSchema,normalizeIban,validIban,registerBanking} from './banking.js';
+import {bankingSchema,migrateBankAssignments,normalizeIban,validIban,registerBanking} from './banking.js';
 import {questionnaireSchema, migrateLegacyQuestionnaires, registerPublicQuestionnaires, registerPrivateQuestionnaires} from './questionnaires.js';
 import express from 'express';
 import {DatabaseSync} from 'node:sqlite';
@@ -47,6 +47,7 @@ function database(id) {
     `);
     db.exec(`UPDATE records SET body=json_remove(body,'$.appointmentId')
       WHERE type='findings' AND json_extract(body,'$.kind')='session' AND json_type(body,'$.appointmentId') IS NOT NULL`);
+    migrateBankAssignments(db);
     seedRates(db);
     migrateLegacyQuestionnaires(db);
     pools.set(id,db);
