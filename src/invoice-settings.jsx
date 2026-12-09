@@ -9,9 +9,9 @@ function readImage(file){
   });
 }
 
-export function InvoiceSettings({api}){
+export function InvoiceSettings({api,onSaved}){
   const [form,setForm]=useState(null);
-  const [signature,setSignature]=useState(undefined);
+  const [assets,setAssets]=useState({});
   const [revision,setRevision]=useState(0);
   const [working,setWorking]=useState(false);
   const [error,setError]=useState('');
@@ -20,7 +20,28 @@ export function InvoiceSettings({api}){
     api('invoice-settings').then(setForm).catch(cause=>setError(cause.message));
   },[api]);
   const change=(key,value)=>{setForm(previous=>({...previous,[key]:value}));setSaved(false);};
-  const image=signature===undefined&&form?.hasSignature?'/api/invoice-settings/signature?v='+revision:signature;
+  function assetField(key,label,maxMb,stored){
+    const image=assets[key]===undefined&&stored?'/api/invoice-settings/'+key+'?v='+revision:assets[key];
+    return <React.Fragment key={key}>
+      <label>{label}<input type="file" accept="image/png,image/jpeg,image/webp" disabled={working} onChange={async event=>{
+        const file=event.target.files?.[0];
+        event.target.value='';
+        if(!file)return;
+        setError('');setSaved(false);
+        if(file.size>maxMb*1024*1024){setError(label+' darf höchstens '+maxMb+' MB groß sein.');return;}
+        setWorking(true);
+        try{
+          const source=await readImage(file);
+          setAssets(previous=>({...previous,[key]:source}));
+        }catch(cause){setError(cause.message);}
+        finally{setWorking(false);}
+      }}/></label>
+      {image&&<div className="invoiceSignature">
+        <img src={image} alt={label}/>
+        <button type="button" className="outline small" disabled={working} onClick={()=>{setAssets(previous=>({...previous,[key]:null}));setSaved(false);}}>{label} entfernen</button>
+      </div>}
+    </React.Fragment>;
+  }
   return <section className="panel integration">
     <h2>Rechnungseinstellungen</h2>
     {error&&<p className="error" role="alert">{error}</p>}
@@ -28,29 +49,20 @@ export function InvoiceSettings({api}){
       event.preventDefault();
       setWorking(true);setError('');setSaved(false);
       try{
-        const result=await api('invoice-settings','POST',{...form,signature});
-        setForm(result);setSignature(undefined);setRevision(value=>value+1);setSaved(true);
+        const result=await api('invoice-settings','POST',{...form,...assets});
+        setForm(result);setAssets({});setRevision(value=>value+1);setSaved(true);onSaved?.(result);
       }catch(cause){setError(cause.message);}
       finally{setWorking(false);}
     }}>
+      <label>Praxisname<input required maxLength={150} value={form.practiceName} onChange={event=>change('practiceName',event.target.value)}/></label>
       <label>Name des Therapeuten<input required maxLength={150} value={form.name} onChange={event=>change('name',event.target.value)}/></label>
+      <label>Anschrift des Therapeuten<textarea rows={3} maxLength={350} value={form.therapistAddress} onChange={event=>change('therapistAddress',event.target.value)}/></label>
+      <label>Praxisanschrift<textarea rows={3} maxLength={350} value={form.practiceAddress} onChange={event=>change('practiceAddress',event.target.value)}/></label>
+      <label>E-Mail-Adresse der Praxis<input type="email" autoComplete="email" maxLength={254} value={form.email} onChange={event=>change('email',event.target.value)}/></label>
       <label>IBAN für Überweisungen<input placeholder="AT…" autoCapitalize="characters" spellCheck={false} value={form.iban} onChange={event=>change('iban',event.target.value)}/></label>
       <label>Grußformel<textarea rows={2} maxLength={500} value={form.greeting} onChange={event=>change('greeting',event.target.value)}/></label>
-      <label>Eingescannte Unterschrift<input type="file" accept="image/png,image/jpeg,image/webp" disabled={working} onChange={async event=>{
-        const file=event.target.files[0];
-        event.target.value='';
-        if(!file)return;
-        setError('');setSaved(false);
-        if(file.size>4*1024*1024){setError('Die Unterschrift darf höchstens 4 MB groß sein.');return;}
-        setWorking(true);
-        try{setSignature(await readImage(file));}
-        catch(cause){setError(cause.message);}
-        finally{setWorking(false);}
-      }}/></label>
-      {image&&<div className="invoiceSignature">
-        <img src={image} alt="Eingescannte Unterschrift"/>
-        <button type="button" className="outline small" disabled={working} onClick={()=>{setSignature(null);setSaved(false);}}>Unterschrift entfernen</button>
-      </div>}
+      {assetField('signature','Eingescannte Unterschrift',4,form.hasSignature)}
+      {assetField('logo','Praxislogo',1,form.hasLogo)}
       <div className="sectionActions"><button className="primary" disabled={working}>Rechnungseinstellungen speichern</button></div>
       {saved&&<p role="status">Rechnungseinstellungen gespeichert.</p>}
     </form>}

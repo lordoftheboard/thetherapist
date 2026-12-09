@@ -1,3 +1,4 @@
+import {cleanEmail,validEmail} from './mail-policy.js';
 import {invoiceTitle,isDraftInvoice} from './invoice-units.js';
 import PDFDocument from 'pdfkit';
 import sharp from 'sharp';
@@ -7,39 +8,50 @@ import {invoicePositions} from './tariff-types.js';
 const settingsKey='invoice-presentation';
 const formatDate=date=>date?.split('-').reverse().join('.')||'';
 const money=cents=>new Intl.NumberFormat('de-AT',{style:'currency',currency:'EUR'}).format(cents/100);
-const defaults=user=>({name:user,greeting:'Mit freundlichen Grüßen',iban:''});
+const defaults=account=>({name:account.user,practiceName:account.name,greeting:'Mit freundlichen Grüßen',iban:'',therapistAddress:'',practiceAddress:'',email:''});
 
 export function invoicePresentation(db,account,setting){
-  return {...defaults(account.user),...JSON.parse(setting(db,settingsKey)||'{}')};
+  return {...defaults(account),...JSON.parse(setting(db,settingsKey)||'{}')};
 }
 
 export function registerInvoicePdf(app,{get,setting,set}){
   const read=req=>invoicePresentation(req.db,req.account,setting);
-  const summary=({signature,...details})=>({...details,hasSignature:!!signature});
+  const summary=({signature,logo,...details})=>({...details,hasSignature:!!signature,hasLogo:!!logo});
   app.get('/api/invoice-settings',(req,res)=>res.json(summary(read(req))));
   app.post('/api/invoice-settings',async(req,res)=>{
-    const {name,greeting,iban,signature}=req.body||{};
+    const previous=read(req);
+    const {name,greeting,iban,signature,logo}=req.body||{};
+    const practiceName=req.body?.practiceName??previous.practiceName;
+    const therapistAddress=req.body?.therapistAddress??previous.therapistAddress;
+    const practiceAddress=req.body?.practiceAddress??previous.practiceAddress;
+    const email=cleanEmail(req.body?.email??previous.email);
     const bank=normalizeIban(iban);
-    if(typeof name!=='string'||!name.trim()||name.trim().length>150||typeof greeting!=='string'||greeting.trim().length>500||(bank&&!validIban(bank))){
-      return res.status(400).json({error:'Bitte prüfe Name, Grußformel und IBAN.'});
+    if(typeof name!=='string'||!name.trim()||name.trim().length>150||/[\r\n]/.test(name)||
+      typeof practiceName!=='string'||!practiceName.trim()||practiceName.trim().length>150||/[\r\n]/.test(practiceName)||
+      typeof greeting!=='string'||greeting.trim().length>500||(bank&&!validIban(bank))||
+      [therapistAddress,practiceAddress].some(address=>typeof address!=='string'||address.trim().length>350||address.trim().split(/\n/).length>5)||
+      (email&&!validEmail(email))){
+      return res.status(400).json({error:'Bitte prüfe Praxisname, Name, Anschriften, E-Mail-Adresse, Grußformel und IBAN.'});
     }
-    let image;
-    if(signature!==undefined&&signature!==null){
-      const encoded=typeof signature==='string'&&signature.match(/^data:image\/(?:png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/);
-      if(!encoded||encoded[1].length>5_600_000)return res.status(400).json({error:'Bitte eine PNG-, JPEG- oder WebP-Datei bis 4 MB auswählen.'});
-      try{
-        image=(await sharp(Buffer.from(encoded[1],'base64'),{limitInputPixels:20_000_000})
-          .rotate().resize(800,320,{fit:'inside',withoutEnlargement:true}).png().toBuffer()).toString('base64');
-      }catch{return res.status(400).json({error:'Die Unterschrift konnte nicht als Bild gelesen werden.'});}
-    }
-    const updated={name:name.trim(),greeting:greeting.trim(),iban:bank,signature:signature===null?null:image??read(req).signature};
+    let images;
+    try{
+      images=await Promise.all([
+        prepareSettingsImage(signature,'Unterschrift',4,800,320),
+        prepareSettingsImage(logo,'Praxislogo',1,720,360)
+      ]);
+    }catch(error){return res.status(400).json({error:error.message});}
+    const current=read(req);
+    const updated={name:name.trim(),practiceName:practiceName.trim(),greeting:greeting.trim(),iban:bank,email,therapistAddress:therapistAddress.trim(),
+      practiceAddress:practiceAddress.trim(),signature:images[0]===undefined?current.signature:images[0],logo:images[1]===undefined?current.logo:images[1]};
     set(req.db,settingsKey,JSON.stringify(updated));
     res.json(summary(updated));
   });
-  app.get('/api/invoice-settings/signature',(req,res)=>{
-    const {signature}=read(req);
-    if(!signature)return res.sendStatus(404);
-    res.type('png').send(Buffer.from(signature,'base64'));
+  app.get('/api/invoice-settings/:asset',(req,res,next)=>{
+    const {asset}=req.params;
+    if(!['signature','logo'].includes(asset))return next();
+    const image=read(req)[asset];
+    if(!image)return res.sendStatus(404);
+    res.type('png').send(Buffer.from(image,'base64'));
   });
   app.get('/api/invoices/:id/pdf',async(req,res)=>{
     const invoice=get(req.db,'invoices',req.params.id);
@@ -48,6 +60,18 @@ export function registerInvoicePdf(app,{get,setting,set}){
     if(!pdf)return res.sendStatus(404);
     sendInlinePdf(res,pdf.filename,pdf.bytes);
   });
+}
+
+async function prepareSettingsImage(value,label,maxMb,width,height){
+  if(value===undefined||value===null)return value;
+  const encoded=typeof value==='string'&&value.match(/^data:image\/(?:png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/);
+  if(!encoded)throw Error(label+' muss als PNG, JPEG oder WebP vorliegen.');
+  const bytes=Buffer.from(encoded[1],'base64');
+  if(bytes.length>maxMb*1024*1024)throw Error(label+' darf höchstens '+maxMb+' MB groß sein.');
+  try{
+    return (await sharp(bytes,{limitInputPixels:20_000_000})
+      .rotate().resize(width,height,{fit:'inside',withoutEnlargement:true}).png().toBuffer()).toString('base64');
+  }catch{throw Error(label+' konnte nicht als Bild gelesen werden.');}
 }
 
 export function createInvoicePdf(db,invoice,account,{get,setting}){
@@ -64,7 +88,7 @@ export function createInvoicePdf(db,invoice,account,{get,setting}){
     doc.on('data',chunk=>chunks.push(chunk));
     doc.once('error',reject);
     doc.once('end',()=>resolve({filename,bytes:Buffer.concat(chunks)}));
-    renderInvoice(doc,invoice,presentation.patient,presentation.settings,presentation.practice);
+    renderInvoice(doc,invoice,presentation.patient,presentation.settings,presentation.settings.practiceName||presentation.practice);
     doc.end();
   });
 }
@@ -88,7 +112,16 @@ function renderInvoice(doc,invoice,patient,settings,practice){
     if(line)doc.text(line,left,doc.y,{width:width*0.57});
   }
   const addressEnd=doc.y;
-  bold().fontSize(12).text(practice,left+width*0.59,52,{width:width*0.41,align:'right'});
+  const senderX=left+width*0.59;
+  const senderWidth=width*0.41;
+  const senderStyle={width:senderWidth,align:'right'};
+  if(settings.logo)doc.image(Buffer.from(settings.logo,'base64'),senderX,52,{fit:[senderWidth,50],align:'right'});
+  bold().fontSize(12).text(practice,senderX,settings.logo?109:52,senderStyle);
+  normal();
+  if(settings.practiceAddress)doc.text(settings.practiceAddress,senderX,doc.y+3,senderStyle);
+  if(settings.name&&settings.name!==practice)doc.text(settings.name,senderX,doc.y+5,senderStyle);
+  if(settings.therapistAddress&&settings.therapistAddress!==settings.practiceAddress)doc.text(settings.therapistAddress,senderX,doc.y,senderStyle);
+  if(settings.email)doc.text(settings.email,senderX,doc.y+3,senderStyle);
   const top=Math.max(addressEnd,doc.y,94)+27;
   bold().fontSize(23).text(header,left,top,{width});
   normal().text('Rechnungsdatum  '+formatDate(invoice.date),left,doc.y+6,{width});

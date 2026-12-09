@@ -99,13 +99,43 @@ export function BankSettings({api}){
   </section>;
 }
 
-export function OutstandingCard({items,error}){
+export function OutstandingCard({items,error,api,onImport}){
+  const {data,error:accountsError}=useGet(api,'banking/accounts?only=1');
+  const [accountId,setAccountId]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [importError,setImportError]=useState('');
+  const [summary,setSummary]=useState(null);
+  const accounts=data?.accounts||[];
+  const account=accounts.find(item=>item.id===accountId)||accounts[0];
   const total=items?.reduce((sum,item)=>sum+item.openCents,0)||0;
-  return <section className="panel outstandingCard" id="ausstaende" aria-label="Ausstände">
-    <div className="panelHead"><div className="bankHeading"><span className="metricIcon orange"><Receipt size={21}/></span><div><h2>Ausstände</h2><p>Offene Beträge aus gestellten Rechnungen</p></div></div>{items&&<strong className="outstandingTotal">{formatCents(total)}</strong>}</div>
+  async function importFile(event){
+    const file=event.target.files?.[0];
+    event.target.value='';
+    if(!file||!account||busy)return;
+    setBusy(true);setSummary(null);setImportError('');
+    try{
+      const result=await uploadCsv(api,account,file);
+      setSummary(result);
+      await onImport();
+    }catch(cause){setImportError(cause.message);}
+    finally{setBusy(false);}
+  }
+  return <section className="panel outstandingCard" id="ausstaende" aria-label="Offene Rechnungen">
+    <div className="panelHead">
+      <div className="bankHeading"><span className="metricIcon orange"><Receipt size={21}/></span><div><h2>Offene Rechnungen</h2>{items&&<p><strong className="outstandingTotal">{formatCents(total)}</strong> ausstehend</p>}</div></div>
+      <div className="outstandingTools">
+        {accounts.length>1&&<label>Praxiskonto<select value={account.id} onChange={event=>setAccountId(event.target.value)} disabled={busy}>
+          {accounts.map(item=><option key={item.id} value={item.id}>{item.label}</option>)}
+        </select></label>}
+        {account?<label className="outline small upload"><Upload size={15}/> CSV hochladen<input type="file" accept=".csv,text/csv,text/plain" aria-label="CSV hochladen" disabled={busy} onChange={importFile}/></label>
+          :data&&<a className="outline small" href="#settings">Praxiskonto einrichten</a>}
+      </div>
+    </div>
+    {(importError||accountsError)&&<p role="alert" className="error bankMessage">{importError||accountsError}</p>}
+    {summary&&<p className="bankMessage bankImportSummary" role="status">{summary.imported} neu, {summary.duplicates} bereits vorhanden, {summary.invalid} ungültige Zeilen.</p>}
     {error?<p role="alert" className="error bankMessage">{error}</p>:items?.length?<ul>{items.map(item=><li key={item.id}>
       <a href={'#patients/'+item.id+'/zahlungen'}><span><strong>{item.name}</strong><small>{item.openCount} {item.openCount===1?'offene Rechnung':'offene Rechnungen'}</small></span><strong>{formatCents(item.openCents)}</strong><ChevronRight size={17}/></a>
-    </li>)}</ul>:<p className="empty">{items?'Keine Ausstände vorhanden.':'Ausstände werden geladen …'}</p>}
+    </li>)}</ul>:<p className="empty">{items?'Keine offenen Rechnungen vorhanden.':'Offene Rechnungen werden geladen …'}</p>}
   </section>;
 }
 

@@ -1,7 +1,8 @@
+import {cleanEmail,validEmail} from './mail-policy.js';
 import {fakeMailSchema,registerFakeMail} from './fake-mail.js';
 import {registerBillingSchedule} from './billing-schedule.js';
 import {invoiceLifecycleSchema,registerInvoiceLifecycle,snapshotLegacyInvoices} from './invoice-lifecycle.js';
-import {registerInvoicePdf} from './invoice-pdf.js';
+import {invoicePresentation,registerInvoicePdf} from './invoice-pdf.js';
 import {tariffSchema,seedRates,registerTariffs,priceSessions,TariffError} from './tariffs.js';
 import {therapyTypes,defaultTherapyType,positionModes} from './tariff-types.js';
 import {isDraftInvoice,invoicedSessionIds,draftSessionIds,isDocumentedSession,sessionDurations,defaultSessionDuration,sessionStart} from './invoice-units.js';
@@ -47,6 +48,10 @@ function database(id) {
     `);
     db.exec(`UPDATE records SET body=json_remove(body,'$.appointmentId')
       WHERE type='findings' AND json_extract(body,'$.kind')='session' AND json_type(body,'$.appointmentId') IS NOT NULL`);
+    db.exec(`UPDATE records
+      SET body=json_remove(CASE WHEN json_extract(body,'$.status')='Abgesagt'
+        THEN json_set(body,'$.cancelled',json('true')) ELSE body END,'$.status')
+      WHERE type='appointments' AND json_type(body,'$.status') IS NOT NULL`);
     migrateBankAssignments(db);
     seedRates(db);
     migrateLegacyQuestionnaires(db);
@@ -64,14 +69,14 @@ function seed(db) {
   const names = ['Anna Weber','Thomas Müller','Julia Hoffmann','Michael Braun','Laura Klein','Sophie Wagner','Daniel Fischer','Nina Becker'];
   names.forEach((name,i)=>save(db,'patients',{id:'p'+i,name,email:'',phone:'',birth:'',sms:false,date:dateAt(i===0?-5:-i)}));
   const appointments = [
-    [-5,0,'09:00','Erstgespräch',50,'Bestätigt'],[0,1,'10:30','Einzeltherapie',50,'Bestätigt'],
-    [0,2,'13:00','Verlaufsgespräch',45,'Ausstehend'],[0,3,'15:00','Einzeltherapie',50,'Bestätigt'],
-    [-1,5,'09:00','Einzeltherapie',50,'Bestätigt'],[-1,4,'11:00','Erstgespräch',60,'Bestätigt'],
-    [1,6,'10:00','Verlaufsgespräch',45,'Bestätigt'],[1,5,'14:00','Einzeltherapie',50,'Bestätigt'],
-    [2,3,'09:30','Einzeltherapie',50,'Bestätigt'],[2,2,'11:00','Erstgespräch',60,'Bestätigt'],
-    [3,0,'10:00','Verlaufsgespräch',45,'Bestätigt'],[3,7,'13:00','Einzeltherapie',50,'Ausstehend'],
+    [-5,0,'09:00','Erstgespräch',50],[0,1,'10:30','Einzeltherapie',50],
+    [0,2,'13:00','Verlaufsgespräch',45],[0,3,'15:00','Einzeltherapie',50],
+    [-1,5,'09:00','Einzeltherapie',50],[-1,4,'11:00','Erstgespräch',60],
+    [1,6,'10:00','Verlaufsgespräch',45],[1,5,'14:00','Einzeltherapie',50],
+    [2,3,'09:30','Einzeltherapie',50],[2,2,'11:00','Erstgespräch',60],
+    [3,0,'10:00','Verlaufsgespräch',45],[3,7,'13:00','Einzeltherapie',50],
   ];
-  appointments.forEach(([offset,i,time,title,duration,status],j)=>save(db,'appointments',{id:'a'+j,patient:'p'+i,date:dateAt(offset),time,title,duration,status,sms:false}));
+  appointments.forEach(([offset,i,time,title,duration],j)=>save(db,'appointments',{id:'a'+j,patient:'p'+i,date:dateAt(offset),time,title,duration,sms:false}));
   [[0,120],[1,95],[2,180]].forEach(([i,amount])=>save(db,'invoices',{id:'i'+i,patient:'p'+i,title:'Therapiesitzung',amount,status:'Offen',date:dateAt(-i),number:'RE-00'+(i+1)}));
   save(db,'findings',{id:'f0',patient:'p0',title:'Erstbefund',date:dateAt(-4),notes:'Ziele für die nächsten Sitzungen besprochen.'});
 }
@@ -203,10 +208,11 @@ app.get('/api/data',(req,res)=>{
   data.appointments=data.appointments.map(a=>({...a,smsStatus:smsStatus.get(a.id)}));
   data.sessionPhotos=req.db.prepare('SELECT p.id,p.type,p.entry,p.mime,a.label FROM session_photos p LEFT JOIN questionnaire_attachments a ON a.photo=p.id ORDER BY p.rowid DESC').all();
   data.anamnesisScans=req.db.prepare('SELECT s.photo AS id,p.entry,s.status,s.text FROM anamnesis_scans s JOIN session_photos p ON p.id=s.photo ORDER BY p.rowid').all();
-  data.settings={ocrEnabled:!!ocrLanguages,googleEnabled:googleEnabled&&!!req.account.hash,googleConnected:!!setting(req.db,'google'),smsEnabled:smsEnabled&&!!req.account.hash,smsActive:setting(req.db,'sms')==='on'};
+  const presentation=invoicePresentation(req.db,req.account,setting);
+  data.settings={therapistName:presentation.name,practiceName:presentation.practiceName,ocrEnabled:!!ocrLanguages,googleEnabled:googleEnabled&&!!req.account.hash,googleConnected:!!setting(req.db,'google'),smsEnabled:smsEnabled&&!!req.account.hash,smsActive:setting(req.db,'sms')==='on'};
   res.json(data);
 });
-const fields={patients:['name','email','phone','birth','sms','iban','street','postcode','city','country'],appointments:['patient','date','time','title','duration','status','sms','notes'],findings:['patient','title','date','notes'],invoices:['patient','title','date','amount','status']};
+const fields={patients:['name','email','phone','birth','sms','iban','street','postcode','city','country'],appointments:['patient','date','time','title','duration','sms','notes'],findings:['patient','title','date','notes'],invoices:['patient','title','date','amount','status']};
 app.post('/api/records/:type',(req,res)=>{
   const {type}=req.params;
   if(!sections.includes(type)) return res.sendStatus(404);
@@ -247,8 +253,15 @@ app.post('/api/records/:type',(req,res)=>{
     }
     if(kind==='diagnosis'&&!record.notes) return res.status(400).json({error:'Bitte trage deine Dokumentation ein.'});
   }
+  if(type==='appointments'&&old?.cancelled)record.cancelled=true;
   if(type==='appointments'||record.kind==='session')record.houseVisit=(req.body.houseVisit??old?.houseVisit)===true;
   if(type==='patients'){
+    const consent=req.body.emailConsent;
+    record.emailConsentAddress=consent===true?cleanEmail(record.email):consent===false?'':old?.emailConsentAddress||'';
+    record.emailAlternate=consent===true?cleanEmail(req.body.emailAlternate):consent===false?'':old?.emailAlternate||'';
+    if((consent===true&&!validEmail(record.emailConsentAddress))||(record.emailAlternate&&!validEmail(record.emailAlternate))){
+      return res.status(400).json({error:'Bitte gültige E-Mail-Adressen für die Einwilligung angeben.'});
+    }
     record.iban=normalizeIban(record.iban);
     if(record.iban&&!validIban(record.iban))return res.status(400).json({error:'Bitte eine gültige Patienten-IBAN eingeben.'});
     if(!record.name || record.name.length>150 || (record.sms && !/^\+[1-9]\d{6,14}$/.test(record.phone))) return res.status(400).json({error:'Bitte Name und bei SMS-Einwilligung eine internationale Rufnummer angeben.'});
@@ -256,7 +269,7 @@ app.post('/api/records/:type',(req,res)=>{
   } else {
     if((record.kind!=='session'&&!record.title) || !get(req.db,'patients',record.patient) || !/^\d{4}-\d{2}-\d{2}$/.test(record.date) || isNaN(Date.parse(record.date)) || new Date(record.date).toISOString().slice(0,10)!==record.date) return res.status(400).json({error:'Titel, Patient und gültiges Datum sind erforderlich.'});
   }
-  if(type==='appointments' && (!/^([01]\d|2[0-3]):[0-5]\d$/.test(record.time) || !Number.isInteger(record.duration) || record.duration<5 || record.duration>480 || !['Bestätigt','Ausstehend','Abgesagt'].includes(record.status))) return res.status(400).json({error:'Uhrzeit, Dauer oder Status sind ungültig.'});
+  if(type==='appointments' && (!/^([01]\d|2[0-3]):[0-5]\d$/.test(record.time) || !Number.isInteger(record.duration) || record.duration<5 || record.duration>480)) return res.status(400).json({error:'Uhrzeit oder Dauer sind ungültig.'});
   if(type==='invoices'){
     const mode=req.body.positionMode??old?.positionMode??'grouped';
     if(!Object.hasOwn(positionModes,mode)||record.status!=='Entwurf')return res.status(400).json({error:'Bitte als Entwurf speichern und anschließend ausstellen.'});
@@ -308,7 +321,7 @@ app.post('/api/records/:type',(req,res)=>{
     req.db.exec('BEGIN IMMEDIATE');
     try{
       const conflict=records(req.db,'appointments').some(item=>{
-        if(item.status==='Abgesagt') return false;
+        if(item.cancelled) return false;
         const start=berlinTimestamp(item.date,item.time);
         return start<to&&start+item.duration*60000>from;
       });
@@ -537,7 +550,7 @@ async function sendReminders(){
     const db=database(id);
     if(setting(db,'sms')!=='on') continue;
     for(const appointment of records(db,'appointments')){
-      if(!appointment.sms||appointment.status!=='Bestätigt') continue;
+      if(!appointment.sms||appointment.cancelled) continue;
       const until=berlinTimestamp(appointment.date,appointment.time)-Date.now();
       const p=get(db,'patients',appointment.patient);
       if(until<=0||until>86400000||!p?.sms||!/^\+[1-9]\d{6,14}$/.test(p.phone)) continue;
@@ -569,4 +582,4 @@ app.use((error,req,res,next)=>{
   if(error.status===400) return res.status(400).json({error:'Ungültige Anfrage.'});
   res.status(500).json({error:'Die Anfrage konnte nicht abgeschlossen werden.'});
 });
-app.listen(Number(process.env.PORT||3000),'0.0.0.0',()=>console.log('Praxisraum bereit'));
+app.listen(Number(process.env.PORT||3000),process.env.PRACTICE_BIND_ADDRESS||'0.0.0.0',()=>console.log('Praxisraum bereit'));

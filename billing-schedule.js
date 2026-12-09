@@ -37,7 +37,7 @@ export function registerBillingSchedule(app,{records,setting,set,today,timestamp
     const nextByPatient=new Map();
     if(rule.mode==='five'||rule.mode==='ten'){
       for(const appointment of records(db,'appointments')){
-        if(appointment.status==='Abgesagt'||appointment.date<date)continue;
+        if(appointment.cancelled||appointment.date<date)continue;
         const start=timestamp(appointment.date,appointment.time);
         if(start>now&&start<(nextByPatient.get(appointment.patient)?.start??Infinity)){
           nextByPatient.set(appointment.patient,{date:appointment.date,time:appointment.time,start});

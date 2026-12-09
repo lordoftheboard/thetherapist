@@ -11,7 +11,7 @@ export function appointmentsWithoutProtocol(appointments,sessions,now=new Date()
   const current=localTime(date,time);
   const groups=new Map();
   for(const appointment of appointments){
-    if(appointment.status==='Abgesagt'||appointment.date>date)continue;
+    if(appointment.cancelled||appointment.date>date)continue;
     const start=localTime(appointment.date,appointment.time);
     if(!Number.isFinite(start))continue;
     const key=groupKey(appointment);

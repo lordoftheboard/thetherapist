@@ -12,6 +12,7 @@ export const questionnaireSchema=`
   CREATE TABLE IF NOT EXISTS questionnaire_attachments (photo TEXT PRIMARY KEY REFERENCES session_photos(id) ON DELETE CASCADE, label TEXT NOT NULL);
 `;
 const hash=value=>createHash('sha256').update(value).digest('hex');
+const invitationLifetime=10*60*1000;
 const imageId=/^[a-f0-9]{64}$/;
 const questionId=/^[a-zA-Z0-9-]{1,80}$/;
 const customTemplate=({version,title,introduction,questions})=>({version,title,introduction,questions:questions.filter(question=>!isProfileQuestion(question))});
@@ -248,18 +249,20 @@ export function registerPublicQuestionnaires(app,registry,database,getPatient){
       const db=database(access.tenant);
       const invite=db.prepare('SELECT * FROM questionnaire_invitations WHERE id=? AND expires>? AND used=0').get(id,Date.now());
       if(invite){
-        const stored=JSON.parse(invite.template);
-        req.questionnaire={db,invite,template:completeTemplate(stored),prefill:stored.prefill===true};
-        return next();
+        const {template}=JSON.parse(invite.template);
+        // Legacy snapshots stored the template directly and allowed longer access.
+        if(template){
+          req.questionnaire={db,invite,template:completeTemplate(template)};
+          return next();
+        }
       }
     }
     res.status(410).json({error:'Dieser Fragebogen-Link ist abgelaufen oder wurde bereits verwendet.'});
   }
   app.get('/api/public-questionnaire',invitation,(req,res)=>{
-    const {db,invite,template,prefill}=req.questionnaire;
+    const {db,invite,template}=req.questionnaire;
     if(!getPatient(db,invite.patient))return res.sendStatus(410);
-    res.json({...publicTemplate(db,template),initialAnswers:prefill?latestAnswers(db,invite.patient,template):{}});
-
+    res.json(publicTemplate(db,template));
   });
   app.post('/api/public-questionnaire',invitation,async(req,res)=>{
     const {db,invite,template}=req.questionnaire;
@@ -343,10 +346,10 @@ export function registerPrivateQuestionnaires(app,registry,getPatient,publicUrl)
   });
   app.post('/api/patients/:id/questionnaire-invitations',(req,res)=>{
     if(!getPatient(req.db,req.params.id))return res.sendStatus(404);
-    const token=randomBytes(32).toString('base64url'), id=hash(token),expires=Date.now()+7*86400000;
+    const token=randomBytes(32).toString('base64url'), id=hash(token),expires=Date.now()+invitationLifetime;
     registry.prepare('DELETE FROM questionnaire_tokens WHERE expires<=?').run(Date.now());
     req.db.prepare('DELETE FROM questionnaire_invitations WHERE expires<=?').run(Date.now());
-    req.db.prepare('INSERT INTO questionnaire_invitations VALUES (?,?,?,?,0)').run(id,req.params.id,JSON.stringify({...templateFor(req.db),prefill:true}),expires);
+    req.db.prepare('INSERT INTO questionnaire_invitations VALUES (?,?,?,?,0)').run(id,req.params.id,JSON.stringify({template:templateFor(req.db)}),expires);
     registry.prepare('INSERT INTO questionnaire_tokens VALUES (?,?,?)').run(id,req.account.id,expires);
     const path='/fragebogen?code='+token;
     res.status(201).json({token,url:publicUrl?new URL(path,publicUrl).href:path,expires});

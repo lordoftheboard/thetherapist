@@ -34,9 +34,9 @@ Der Server benötigt Netzwerkzugriff auf `oauth2.googleapis.com` und `www.google
 
 ## SMS-Erinnerungen
 
-`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` und `TWILIO_FROM` als Servervariablen setzen. Der Server benötigt Zugriff auf `api.twilio.com`. Dann den Versand pro Praxis in den Einstellungen aktivieren. Eine Erinnerung erfordert eine internationale Telefonnummer, dokumentierte SMS-Einwilligung in der Patientenakte sowie einen bestätigten Termin mit aktivierter Erinnerung.
+`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` und `TWILIO_FROM` als Servervariablen setzen. Der Server benötigt Zugriff auf `api.twilio.com`. Dann den Versand pro Praxis in den Einstellungen aktivieren. Eine Erinnerung erfordert eine internationale Telefonnummer, dokumentierte SMS-Einwilligung in der Patientenakte sowie einen geplanten Termin mit aktivierter Erinnerung.
 
-Der Hintergrundjob prüft einmal pro Minute bestätigte Termine innerhalb der kommenden 24 Stunden. Eine SMS enthält Datum und Uhrzeit. Der Status „An Anbieter übergeben“ bestätigt die Annahme durch Twilio. Der Job versucht pro Termin maximal einen Versand. Ein unklarer Status wird angezeigt und erfordert Prüfung beim Anbieter. Für laufende Erinnerungen muss der Server durchgehend laufen.
+Der Hintergrundjob prüft einmal pro Minute geplante Termine innerhalb der kommenden 24 Stunden. Eine SMS enthält Datum und Uhrzeit. Der Status „An Anbieter übergeben“ bestätigt die Annahme durch Twilio. Der Job versucht pro Termin maximal einen Versand. Ein unklarer Status wird angezeigt und erfordert Prüfung beim Anbieter. Für laufende Erinnerungen muss der Server durchgehend laufen.
 
 ## Umfang des MVP
 
@@ -56,7 +56,7 @@ Die Erkennung liefert Freitext für beliebige Vorlagen. Tesseract ist auf Drucks
 
 Unter **Verwaltung → Anamnese-Fragebogen** liegt eine bearbeitbare Vorlage pro Praxis. Die Startvorlage ist aus dem bereitgestellten Physiotherapie-Fragebogen abgeleitet und verwendet dessen Körpergrafik. Fragetypen sind Freitext, Einfachauswahl, Mehrfachauswahl und Bildmarkierung. Zu einer Markierungsfrage können bis zu acht Bilder hinzugefügt werden. Bildkoordinaten werden relativ zur Darstellung gespeichert, damit sie auch auf unterschiedlichen Bildschirmgrößen an derselben Stelle erscheinen.
 
-Im Verlauf der Patientenakte kann die Praxis den Fragebogen selbst ausfüllen oder einen Patientenlink erstellen. Der Link ist sieben Tage gültig und nach der ersten erfolgreichen Abgabe verbraucht. Er enthält einen zufälligen Zugriffsschlüssel und gibt ausschließlich die für den Link eingefrorene Fragebogenvorlage frei. Die Antworten werden der zugeordneten Patientenakte in der jeweiligen Mandantendatenbank zugewiesen. Bereits gespeicherte Antworten behalten die Vorlage, mit der sie erfasst wurden. Links werden in der Praxisoberfläche zum Kopieren angezeigt und von der Anwendung nicht versendet.
+Im Verlauf der Patientenakte kann die Praxis den Fragebogen selbst ausfüllen oder einen Patientenlink erstellen. Der Link ist ab Erstellung zehn Minuten gültig und nach der ersten erfolgreichen Abgabe verbraucht. Vor dieser Umstellung ausgestellte Links sind ungültig. Er enthält einen zufälligen Zugriffsschlüssel und gibt ausschließlich die für den Link eingefrorene Fragebogenvorlage frei. Die Antworten werden der zugeordneten Patientenakte in der jeweiligen Mandantendatenbank zugewiesen. Bereits gespeicherte Antworten behalten die Vorlage, mit der sie erfasst wurden. Links werden in der Praxisoberfläche zum Kopieren angezeigt und von der Anwendung nicht versendet.
 
 Für Patienten außerhalb des Cloud-Arbeitsbereichs wird eine erreichbare HTTPS-Installation benötigt. Die private Cloud-Vorschau ist zum Testen vorgesehen.
 
@@ -71,3 +71,9 @@ Buchungen werden pro Praxiskonto anhand ihrer Bank-Transaktions-ID dedupliziert.
 Im Dashboard zählen offene Restbeträge aus gestellten Rechnungen. Entwürfe und stornierte Rechnungen bleiben außen vor. Zugeordnete EUR-Gutschriften mit Rechnungsnummer gehen auf die betreffende Rechnung. Ohne Referenz werden sie ab Rechnungsdatum auf die ältesten gestellten Rechnungen angerechnet. Manuell als bezahlt markierte Rechnungen tragen keinen Ausstand bei. Die Detailseite zeigt auch nicht angerechnete und negative Buchungen des Patienten. Die App importiert Dateien lokal auf dem App-Server und verbindet sich dabei mit keiner Bank.
 
 Gutschriften vor dem Datum der ersten gestellten Rechnung erscheinen bereits unter den zugeordneten Buchungen. Wenn es sich tatsächlich um eine Vorauszahlung handelt, kann die Praxis dort eine offene Rechnung auswählen oder eine solche Zuordnung wieder lösen.
+
+### Rechnungen per E-Mail
+
+In den Rechnungseinstellungen lassen sich Praxisanschrift, Therapeutenanschrift, Praxis-E-Mail-Adresse und Logo hinterlegen. Beim Ausstellen werden die Angaben im Rechnungsdokument gespeichert. Für den Versand ist die dokumentierte Einwilligung für die jeweilige Empfängeradresse in der Patientenakte erforderlich.
+
+Für den echten Versand enthält die Servervariable `SMTP_ACCOUNTS` ein JSON-Objekt mit der Praxiskennung als Schlüssel. Der Wert enthält `host`, `port`, `user`, `password` und `from`. Die konfigurierte Adresse `from` muss der in der Praxis hinterlegten E-Mail-Adresse entsprechen. Port 465 verwendet direktes TLS, bei anderen Ports ist STARTTLS erforderlich. Für Demo-Praxen und Praxen ohne SMTP-Konfiguration wird lokal in den Mail-Ausgang zugestellt.

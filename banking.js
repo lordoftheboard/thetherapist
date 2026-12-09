@@ -297,6 +297,7 @@ function bookingKey({account,booking}={}){
 export function registerBanking(app,records){
   app.get('/api/banking/accounts',(req,res)=>{
     const accounts=req.db.prepare('SELECT * FROM bank_accounts ORDER BY label').all();
+    if(req.query.only==='1')return res.json({accounts});
     const {unmatched}=reportsFor(req.db,records);
     res.json({accounts,unmatched:unmatched.slice(0,100),unmatchedCount:unmatched.length});
   });
