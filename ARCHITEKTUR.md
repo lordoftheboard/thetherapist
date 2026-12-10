@@ -154,6 +154,26 @@ flowchart LR
 - **Wiederherstellungsschlüssel:** 256 Bit, angezeigt als 13 Gruppen zu vier Zeichen (Crockford-Base32). Er wird beim Einschalten einmal angezeigt und kann von der Praxisleitung neu erzeugt werden; der alte wird dabei ungültig.
 - **Suchindex:** Bankbuchungen werden über einen Fingerabdruck ihrer festen Angaben erkannt. Im Modus `aead` ist er ein HMAC mit dem Indexschlüssel, damit er nicht als Prüfwert für vermutete Buchungen dient. Weitere Suchen laufen nach dem Entschlüsseln im Arbeitsspeicher.
 
+### Alle Schlüssel im Überblick
+
+Bis auf den Inbox-Schlüssel sind alle Schlüssel **symmetrisch**: Derselbe Schlüssel ver- und entschlüsselt. Ein Schlüsselpaar braucht es nur, wo jemand verschlüsseln soll, der nicht entschlüsseln darf.
+
+| Schlüssel | Art | Entsteht | Liegt | Schützt |
+|---|---|---|---|---|
+| Benutzerschlüssel (KEK) | symmetrisch, 256 Bit | bei jeder Anmeldung per scrypt aus Passwort und eigenem Salt | nirgends, nur kurz im Arbeitsspeicher | die Kopie des Praxisschlüssels in `key_wraps` (AES-256-GCM) |
+| Wiederherstellungsschlüssel | symmetrisch, 256 Bit | zufällig beim Einschalten, per HKDF zum KEK | nur auf Papier bei der Praxis | seine Kopie des Praxisschlüssels in `key_wraps` |
+| Praxisschlüssel | symmetrisch, 256 Bit | zufällig beim Einschalten | verpackt in `key_wraps`, entsperrt im Arbeitsspeicher | die Schlüssel in `practice_keys` |
+| Datenschlüssel | symmetrisch, 256 Bit | zufällig | verpackt in `practice_keys` | sensible Felder (AES-256-GCM) |
+| Indexschlüssel | symmetrisch, 256 Bit | zufällig | verpackt in `practice_keys` | Fingerabdrücke von Bankbuchungen (HMAC-SHA-256, kein Verschlüsseln) |
+| Inbox-Schlüsselpaar | **asymmetrisch**, X25519 | zufällig | öffentlicher Teil offen, privater Teil verpackt in `practice_keys` | Fragebogenantworten, die bei gesperrter Praxis eingehen |
+| Serverschlüssel | symmetrisch, 256 Bit | beim ersten Start (`local`, `lan`) oder vom Betreiber (`saas`) | Datei außerhalb von `DATA_DIR` | per HKDF den Schlüssel für die TOTP-Geheimnisse in der Registry |
+| Download-Schlüssel | symmetrisch, 256 Bit | je Link per HKDF aus Token, Praxis und Link-ID | nirgends; das Token steht nur im Link, gespeichert ist sein SHA-256 | die Rechnung in `downloads` (nur `saas`) |
+| PDF-Kennwort | Kennwort, 80 Bit | zufällig je Patientenakte | `patient_secrets`, mit dem Datenschlüssel verschlüsselt | Rechnungs-PDF (AES-256, Revision 6) |
+
+Nicht von der Anwendung verwaltet: Das **TLS-Zertifikat** im Profil `lan` (`TLS_CERT_FILE`, `TLS_KEY_FILE`) ist ebenfalls ein Schlüsselpaar. Es schützt nur die Verbindung zwischen Browser und Server, nicht die gespeicherten Daten.
+
+Der Inbox-Schlüssel wird nur gebraucht, solange die Praxis gesperrt ist ([`db/fields.js`](db/fields.js), `sealForPractice`). Ist sie entsperrt, verschlüsselt der Server Antworten direkt mit dem Datenschlüssel. Weitere Schlüsselpaare, etwa eines je Benutzer oder Gerät für die Freigabe des Praxisschlüssels ohne gemeinsames Geheimnis, kämen erst mit der Entschlüsselung im Client (Abschnitt 10).
+
 ### Entsperren und Sperren
 
 - Die **Anmeldung** entsperrt die Praxis: Aus dem Passwort entsteht der Benutzerschlüssel, er entpackt den Praxisschlüssel, dieser die übrigen Schlüssel. Sie liegen dann nur im Arbeitsspeicher ([`crypto/vault.js`](crypto/vault.js)).
