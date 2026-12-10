@@ -20,19 +20,34 @@ import {permissionFor,validUsername,registerAccount,registerUsers} from './auth/
 import {isLocked,unlockWithPassword,unlockWithRecovery,processInbox,resumeSwitch,registerEncryption,EncryptionError,enable as enableEncryption,finishSwitchNow} from './encryption.js';
 import {inbox} from './db/keyring.js';
 import {vault} from './crypto/vault.js';
+import {loadProfile,ProfileError,hostName} from './config/profile.js';
+import {loadServerKey,ServerKeyError} from './crypto/server-key.js';
+import {encryptionState} from './db/fields.js';
+import {createServer as createHttpsServer} from 'node:https';
+import {readFileSync} from 'node:fs';
 import express from 'express';
-import {randomUUID, randomBytes, createHash} from 'node:crypto';
+import {randomUUID, randomBytes, createHash, timingSafeEqual} from 'node:crypto';
 import {mkdirSync, existsSync} from 'node:fs';
 import {resolve, join} from 'node:path';
 import {execFile, execFileSync} from 'node:child_process';
 
 const app = express();
-const demo = process.env.DEMO !== '0';
-const publicUrl = process.env.PUBLIC_URL;
-const base = resolve(process.env.DATA_DIR || 'data');
+// Betriebsprofil: Fehler in der Konfiguration beenden den Start mit einer
+// verständlichen Meldung statt eines Stacktraces.
+function fatal(error){
+  if(error instanceof ProfileError||error instanceof ServerKeyError){console.error(error.message);process.exit(1);}
+  throw error;
+}
+let profile,serverKey;
+try{profile=loadProfile();}catch(error){fatal(error);}
+const demo = profile.demo;
+const publicUrl = profile.publicUrl;
+const base = profile.dataDir;
 mkdirSync(base,{recursive:true,mode:0o700});
 process.umask(0o077);
-const registry = openRegistry(base);
+try{serverKey=loadServerKey(profile.serverKeyFile,{create:profile.createServerKey});}catch(error){fatal(error);}
+const registry = openRegistry(base,{serverKey});
+registry.users.sealPlainTotp();
 const database = tenantPool(base);
 const sections = ['patients','appointments','findings','invoices'];
 const berlin = (date=new Date()) => new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(date);
@@ -76,34 +91,80 @@ function updateDemoTimeline(db){
   set(db,'anna-timeline-v2','1');
 }
 const cli=process.argv[2];
-if(['create','reset-password','reset-mfa'].includes(cli)) {
+// Legt eine Praxis samt Praxisleitung an. Im SaaS wird die Verschlüsselung
+// sofort eingeschaltet; der Wiederherstellungsschlüssel wird einmal ausgegeben.
+function createPractice({slug,name,username,displayName=username,password,encrypt}){
+  const id=randomUUID();
+  const db=database(id);
+  const owner=registry.accounts.create({id,slug,name,owner:{username,displayName,...hashPassword(password)}});
+  let recoveryKey=null;
+  if(encrypt||profile.encryptionRequired){
+    recoveryKey=enableEncryption(db,owner,password);
+    finishSwitchNow(db);
+  }
+  return {id,owner,recoveryKey};
+}
+const slugFor=name=>name.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/ß/g,'ss').replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40).replace(/-+$/,'');
+if(['create','reset-password','reset-mfa','enable-encryption'].includes(cli)) {
   const [slug,name,user]=process.argv.slice(3);
   const password=process.env.PRACTICE_PASSWORD;
+  const fail=message=>{console.error(message);process.exit(1);};
   if(cli==='create'){
-    if(!/^[a-z0-9-]{2,40}$/.test(slug||'') || slug.startsWith('demo-') || !name || !validUsername(user) || passwordProblem(password)) throw Error('Praxiskennung, Praxisname, Benutzername und PRACTICE_PASSWORD (mindestens 12 Zeichen) erforderlich.');
-    const id=randomUUID();
-    database(id);
-    registry.accounts.create({id,slug,name,owner:{username:user,displayName:user,...hashPassword(password)}});
+    if(!/^[a-z0-9-]{2,40}$/.test(slug||'') || slug.startsWith('demo-') || !name || !validUsername(user) || passwordProblem(password)) fail('Praxiskennung, Praxisname, Benutzername und PRACTICE_PASSWORD (mindestens 12 Zeichen) erforderlich.');
+    if(profile.singlePractice&&registry.accounts.practices().length) fail('Im Profil '+profile.name+' gibt es genau eine Praxis, und sie ist bereits angelegt.');
+    if(registry.accounts.bySlug(slug)) fail('Diese Praxiskennung ist bereits vergeben.');
+    const {recoveryKey}=createPractice({slug,name,username:user,password,encrypt:process.env.ENCRYPT==='1'});
     console.log('Praxis angelegt.');
+    if(recoveryKey)console.log('Verschlüsselung eingeschaltet. Wiederherstellungsschlüssel (getrennt verwahren, wird nicht erneut angezeigt):\n'+recoveryKey);
   }else{
     // Notfallzugang über die Kommandozeile: npm start -- reset-password <praxis> <benutzer>
     const username=name;
     const account=registry.accounts.bySlug(slug||'');
     const target=account&&registry.users.list(account.id).find(item=>item.username===username);
-    if(!target) throw Error('Praxis oder Benutzer nicht gefunden.');
+    if(!target) fail('Praxis oder Benutzer nicht gefunden.');
     if(cli==='reset-password'){
-      if(passwordProblem(password)) throw Error('PRACTICE_PASSWORD mit mindestens 12 Zeichen erforderlich.');
+      if(passwordProblem(password)) fail('PRACTICE_PASSWORD mit mindestens 12 Zeichen erforderlich.');
       registry.users.setPassword(target.id,hashPassword(password),{mustChange:true});
       console.log('Passwort gesetzt. Es muss bei der nächsten Anmeldung geändert werden.');
-    }else{
+    }else if(cli==='reset-mfa'){
       registry.users.disableTotp(target.id);
       console.log('Zwei-Faktor-Anmeldung entfernt.');
+    }else{
+      // Für bestehende Praxen vor dem Wechsel ins Profil saas.
+      if(!verifyPassword(password,target)) fail('PRACTICE_PASSWORD muss das Passwort dieses Benutzers sein.');
+      const db=database(account.id);
+      try{
+        const recoveryKey=enableEncryption(db,target,password);
+        finishSwitchNow(db);
+        console.log('Verschlüsselung eingeschaltet. Wiederherstellungsschlüssel (getrennt verwahren, wird nicht erneut angezeigt):\n'+recoveryKey);
+      }catch(error){fail(error.message);}
     }
   }
   process.exit();
 }
-if (!demo && !publicUrl?.startsWith('https://') && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(publicUrl||'')) throw Error('PUBLIC_URL muss HTTPS verwenden.');
+// Im SaaS startet der Server nur, wenn alle Praxen verschlüsselt sind.
+if(profile.encryptionRequired){
+  const plain=registry.accounts.practices().filter(account=>{
+    const {mode,switching}=encryptionState(database(account.id));
+    return mode!=='aead'&&switching!=='aead';
+  });
+  if(plain.length){
+    console.error('Im Profil saas muss jede Praxis verschlüsselt sein. Nicht verschlüsselt: '+plain.map(account=>account.slug).join(', ')+
+      '\nEinschalten mit: PRACTICE_PASSWORD=… npm start -- enable-encryption <praxis> <benutzer>');
+    process.exit(1);
+  }
+}
+// Ersteinrichtung über die Oberfläche (local und lan), solange es keine
+// Praxis gibt. Im Praxisnetz schützt ein Code aus der Serverkonsole davor,
+// dass jemand anderer im Netz die Einrichtung zuerst abschließt.
+const setupNeeded=()=>profile.setup!=='cli'&&registry.accounts.practices().length===0;
+let setupCode=setupNeeded()&&profile.setup==='code'
+  ? Array.from({length:3},()=>randomBytes(3).readUIntBE(0,3).toString().padStart(6,'0').slice(-6)).join('-')
+  : null;
 app.disable('x-powered-by');
+// Profil local: nur Aufrufe über localhost, damit eine fremde Website den
+// lokalen Server nicht per DNS-Rebinding unter eigenem Namen ansprechen kann.
+if(profile.allowedHosts)app.use((req,res,next)=>profile.allowedHosts.has(hostName(req.headers.host))?next():res.status(421).type('text').send('Praxisraum ist nur über localhost erreichbar.'));
 app.use('/api',(req,res,next)=>{
   res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
   if(!['GET','HEAD'].includes(req.method)){
@@ -173,7 +234,8 @@ app.post('/api/login',(req,res)=>{
     return res.status(429).json({error:'Zu viele Fehlversuche. Bitte warte eine Minute.'});
   }
   const fail=()=>{recordFailure(keys.ip);recordFailure(keys.login);};
-  const user=registry.users.findLogin(slug,username);
+  // Mit nur einer Praxis (local, lan) entfällt die Praxiskennung beim Login.
+  const user=registry.users.findLogin(profile.singlePractice&&!slug?registry.accounts.practices()[0]?.slug??'':slug,username);
   const logLogin=(status,what)=>{ if(user){ const db=database(user.tenant); auditEntry(db,{...req,user,method:'POST'},status,'/'+what); } };
   if(!verifyPassword(req.body.password,user)){
     fail();
@@ -182,7 +244,10 @@ app.post('/api/login',(req,res)=>{
   }
   if(user.totp_secret){
     if(!req.body.code) return res.status(401).json({error:'Bitte gib den Code aus deiner Authenticator-App ein.',mfaRequired:true});
-    const counter=verifyCode(user.totp_secret,req.body.code,{lastCounter:user.totp_last});
+    let secret;
+    try{secret=registry.users.totpSecret(user);}
+    catch(error){console.error(error.message);return res.status(500).json({error:'Die Zwei-Faktor-Anmeldung ist auf diesem Server nicht lesbar. Bitte die Administration verständigen (reset-mfa).'});}
+    const counter=verifyCode(secret,req.body.code,{lastCounter:user.totp_last});
     if(counter===null||!registry.users.useTotp(user.id,counter)){
       fail();
       logLogin(401,'login/mfa');
@@ -214,12 +279,46 @@ app.post('/api/demo',(req,res)=>{
   session(res,owner.id,true);
   res.json({ok:true});
 });
+app.post('/api/setup',(req,res)=>{
+  if(!setupNeeded())return res.status(409).json({error:'Die Praxis ist bereits eingerichtet.'});
+  if(failureCount('ip:'+req.ip)>=failureLimits.ip)return res.status(429).json({error:'Zu viele Fehlversuche. Bitte warte eine Minute.'});
+  const {code,practiceName,username,displayName,password,encrypt}=req.body||{};
+  if(setupCode){
+    const given=Buffer.from(String(code||'').replace(/\s/g,'')), expected=Buffer.from(setupCode);
+    if(given.length!==expected.length||!timingSafeEqual(given,expected)){
+      recordFailure('ip:'+req.ip);
+      return res.status(403).json({error:'Der Einrichtungscode stimmt nicht. Er steht in der Konsole des Servers.'});
+    }
+  }
+  const name=typeof practiceName==='string'?practiceName.trim():'';
+  const shown=typeof displayName==='string'&&displayName.trim()?displayName.trim():username;
+  if(!name||name.length>150||/[\r\n]/.test(name))return res.status(400).json({error:'Bitte den Namen der Praxis angeben.'});
+  if(!validUsername(username))return res.status(400).json({error:'Der Benutzername darf Buchstaben, Ziffern sowie . _ @ - enthalten (2 bis 60 Zeichen).'});
+  if(typeof shown!=='string'||shown.length>150||/[\r\n]/.test(shown))return res.status(400).json({error:'Der Anzeigename ist ungültig.'});
+  const problem=passwordProblem(password);
+  if(problem)return res.status(400).json({error:problem});
+  const slug=slugFor(name).length>=2?slugFor(name):'praxis';
+  const {id,owner,recoveryKey}=createPractice({slug,name,username,displayName:shown,password,encrypt:encrypt===true});
+  setupCode=null;
+  session(res,owner.id);
+  auditEntry(database(id),{...req,user:owner},201,'/setup');
+  res.status(201).json({ok:true,recoveryKey});
+});
+// Zwei-Faktor-Pflicht: im SaaS immer, sonst wenn die Praxis sie verlangt.
+const mfaRequired=account=>!account.demo&&(profile.mfaRequired||account.mfa_required===1);
 const sessionInfo=req=>req.user?{
   name:req.account.name,user:req.user.display_name,demo:req.account.demo,...publicUser(req.user),
   locked:isLocked(database(req.account.id)),
+  mfaSetupRequired:mfaRequired(req.account)&&!req.user.totp_secret,
   roleLabel:roles[req.user.role].label,permissions:roles[req.user.role].permissions
 }:null;
-app.get('/api/session',(req,res)=>res.json({demoAvailable:demo,account:sessionInfo(req)}));
+app.get('/api/session',(req,res)=>{
+  const practices=profile.singlePractice?registry.accounts.practices():[];
+  res.json({demoAvailable:demo,account:sessionInfo(req),profile:profile.name,
+    // Einzelpraxis: Login ohne Praxiskennung, Name für die Anmeldeseite.
+    practice:practices[0]?{name:practices[0].name}:null,singlePractice:profile.singlePractice,
+    setup:setupNeeded()?{code:Boolean(setupCode)}:null});
+});
 app.post('/api/logout',(req,res)=>{
   if(req.token){
     registry.sessions.delete(req.token);
@@ -235,6 +334,15 @@ function lockIdle(tenant){
   if(vault.isUnlocked(tenant)&&!registry.sessions.activeInTenant(tenant))vault.lock(tenant);
 }
 setInterval(()=>{for(const tenant of vault.tenants())lockIdle(tenant);},60000).unref();
+// Zugriffsprotokoll nach Ablauf der Aufbewahrungsfrist löschen (täglich).
+function pruneAudit(){
+  const before=Date.now()-profile.auditRetentionDays*86400000;
+  for(const account of registry.accounts.practices()){
+    try{audit.prune(database(account.id),before);}catch{console.error('Aufräumen des Zugriffsprotokolls fehlgeschlagen.');}
+  }
+}
+pruneAudit();
+setInterval(pruneAudit,86400000).unref();
 // Abgelaufene Download-Links samt Datei entfernen.
 setInterval(()=>{try{pruneDownloads({registry,database});}catch{console.error('Aufräumen der Download-Links fehlgeschlagen.');}},600000).unref();
 // Entsperrt nach einem Neustart des Servers oder mit dem Wiederherstellungsschlüssel.
@@ -274,6 +382,9 @@ app.use('/api',(req,res,next)=>{
   if(req.user.must_change_password===1&&req.path!=='/account/password'){
     return res.status(403).json({error:'Bitte lege zuerst ein eigenes Passwort fest.',passwordChange:true});
   }
+  if(mfaRequired(req.account)&&!req.user.totp_secret&&!req.path.startsWith('/account/')){
+    return res.status(403).json({error:'Bitte richte zuerst die Zwei-Faktor-Anmeldung ein.',mfaSetup:true});
+  }
   const permission=permissionFor(req);
   if(permission!=='self'&&!can(req.user.role,permission)){
     return res.status(403).json({error:'Für diese Funktion fehlt deiner Rolle die Berechtigung.'});
@@ -292,8 +403,8 @@ app.use('/api',(req,res,next)=>{
   next();
 });
 registerAccount(app,{registry,demoMode:()=>demo});
-registerUsers(app,{registry});
-registerEncryption(app,{registry});
+registerUsers(app,{registry,mfaForced:profile.mfaRequired,auditRetentionDays:profile.auditRetentionDays});
+registerEncryption(app,{registry,required:profile.encryptionRequired});
 registerPrivateQuestionnaires(app,registry,(db,id)=>get(db,'patients',id),publicUrl);
 registerBanking(app,records);
 registerTariffs(app,get,berlin);
@@ -690,4 +801,13 @@ app.use((error,req,res,next)=>{
   if(error.status===400) return res.status(400).json({error:'Ungültige Anfrage.'});
   res.status(500).json({error:'Die Anfrage konnte nicht abgeschlossen werden.'});
 });
-app.listen(Number(process.env.PORT||3000),process.env.PRACTICE_BIND_ADDRESS||'0.0.0.0',()=>console.log('Praxisraum bereit'));
+const ready=()=>{
+  if(setupCode)console.log('Einrichtungscode für die erste Anmeldung: '+setupCode);
+  console.log('Praxisraum bereit (Profil '+profile.name+', '+(profile.tls?'https':'http')+'://'+(profile.bind.includes(':')?'['+profile.bind+']':profile.bind)+':'+profile.port+')');
+};
+if(profile.tls){
+  let options;
+  try{options={cert:readFileSync(profile.tls.cert),key:readFileSync(profile.tls.key)};}
+  catch{console.error('TLS-Zertifikat oder -Schlüssel nicht lesbar.');process.exit(1);}
+  createHttpsServer({...options,minVersion:'TLSv1.2'},app).listen(profile.port,profile.bind,ready);
+}else app.listen(profile.port,profile.bind,ready);

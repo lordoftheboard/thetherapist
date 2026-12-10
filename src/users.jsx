@@ -46,6 +46,15 @@ export function PasswordChangeScreen({api,account,onChanged,onLogout,Brand}){
   </section></div>;
 }
 
+export function MfaRequiredScreen({api,account,onChanged,onLogout,Brand}){
+  return <div className="loading"><Brand/><section className="panel login">
+    <h1>Zwei-Faktor-Anmeldung einrichten</h1>
+    <p>Hallo {account.displayName}, in dieser Praxis ist die Zwei-Faktor-Anmeldung Pflicht. Richte sie bitte vor dem ersten Arbeiten ein.</p>
+    <MfaSettings api={api} account={account} onChanged={onChanged}/>
+    <button type="button" className="outline" onClick={onLogout}>Abmelden</button>
+  </section></div>;
+}
+
 function MfaSettings({api,account,onChanged}){
   const [setup,setSetup]=useState(null);
   const {error,notice,working,run}=useAction();
@@ -138,6 +147,29 @@ function ResetDialog({Dialog,api,user,onClose,onSaved}){
   </Dialog>;
 }
 
+function SecurityPanel({api,account}){
+  const [state,setState]=useState(null);
+  const {error,notice,working,run}=useAction();
+  useEffect(()=>{run(async()=>setState(await api('security')));},[]);
+  if(account.demo)return null;
+  return <section className="panel securityPanel">
+    <div className="panelHead"><div><h2>Anmeldung und Protokoll</h2><p>Regeln für alle Benutzer der Praxis.</p></div></div>
+    <div className="securityBody">
+      {state&&<>
+        <label className="checkbox"><input type="checkbox" checked={state.mfaRequired} disabled={working||state.mfaForced} onChange={event=>{
+          const mfaRequired=event.target.checked;
+          run(async()=>setState(await api('security','PUT',{mfaRequired})),mfaRequired?'Die Zwei-Faktor-Anmeldung ist jetzt Pflicht.':'Die Zwei-Faktor-Anmeldung ist jetzt freiwillig.');
+        }}/>Zwei-Faktor-Anmeldung für alle Benutzer verpflichtend</label>
+        {state.mfaForced&&<p>In diesem Betrieb ist sie immer Pflicht.</p>}
+        {state.mfaRequired&&state.withoutMfa.length>0&&<p>Noch nicht eingerichtet: {state.withoutMfa.join(', ')}. Diese Benutzer werden bei der nächsten Anmeldung zur Einrichtung aufgefordert.</p>}
+        <p>Das Zugriffsprotokoll wird {state.auditRetentionDays>=365&&state.auditRetentionDays%365===0?state.auditRetentionDays/365+' Jahre':state.auditRetentionDays+' Tage'} aufbewahrt und danach automatisch gelöscht.</p>
+        <a className="outline small" href="/api/audit/export.csv" download>Zugriffsprotokoll als CSV exportieren</a>
+      </>}
+      <Messages error={error} notice={notice}/>
+    </div>
+  </section>;
+}
+
 function AuditLog({api}){
   const [entries,setEntries]=useState(null), [more,setMore]=useState(false);
   const {error,working,run}=useAction();
@@ -186,8 +218,43 @@ export function UsersPage({api,Dialog,account,notify}){
       <div className="roleList">{state.roles.map(role=><p key={role.id}><b>{role.label}:</b> {role.permissions.join(', ')}</p>)}</div>
     </section>}
     <EncryptionPanel api={api} Dialog={Dialog} account={account} notify={notify}/>
+    <SecurityPanel api={api} account={account}/>
     <AuditLog api={api}/>
     {modal?.edit&&<UserDialog Dialog={Dialog} api={api} user={modal.edit} roles={state.roles} self={modal.edit.id===account.id} onClose={()=>setModal(null)} onSaved={saved}/>}
     {modal?.reset&&<ResetDialog Dialog={Dialog} api={api} user={modal.reset} onClose={()=>setModal(null)} onSaved={saved}/>}
   </>;
+}
+
+// Ersteinrichtung der Praxis (Profile local und lan).
+export function SetupScreen({api,setup,profile,Brand,RecoveryKey,onDone}){
+  const [recoveryKey,setRecoveryKey]=useState(null);
+  const [encrypt,setEncrypt]=useState(true);
+  const {error,working,run}=useAction();
+  if(recoveryKey)return <div className="loading"><Brand/><section className="panel login">
+    <h1>Praxis eingerichtet</h1>
+    <RecoveryKey value={recoveryKey} onDone={onDone}/>
+  </section></div>;
+  return <div className="loading"><Brand/><form className="panel login setupForm" onSubmit={event=>{
+    event.preventDefault();
+    const values=Object.fromEntries(new FormData(event.currentTarget));
+    run(async()=>{
+      if(values.password!==values.repeat)throw Error('Die Passwörter stimmen nicht überein.');
+      const result=await api('setup','POST',{code:values.code,practiceName:values.practiceName,username:values.username,displayName:values.displayName,password:values.password,encrypt});
+      if(result.recoveryKey)setRecoveryKey(result.recoveryKey);else await onDone();
+    });
+  }}>
+    <h1>Praxis einrichten</h1>
+    <p>{profile==='lan'?'Praxisraum läuft als Server im Praxisnetz. Lege die Praxis und das Konto der Praxisleitung an; weitere Benutzer folgen danach unter „Benutzer & Rollen“.':
+      'Praxisraum läuft auf diesem Computer. Lege die Praxis und dein Konto an.'}</p>
+    {setup.code&&<label>Einrichtungscode<input name="code" required autoComplete="off" inputMode="numeric" placeholder="000000-000000-000000"/><small>Steht in der Konsole bzw. im Protokoll des Servers.</small></label>}
+    <label>Name der Praxis<input name="practiceName" required maxLength={150} autoComplete="organization"/></label>
+    <label>Dein Name<input name="displayName" maxLength={150} autoComplete="name"/></label>
+    <label>Benutzername<input name="username" required pattern="[a-zA-Z0-9._@\-]{2,60}" autoComplete="username"/></label>
+    <label>Passwort (mindestens 12 Zeichen)<input type="password" name="password" required minLength={12} autoComplete="new-password"/></label>
+    <label>Passwort wiederholen<input type="password" name="repeat" required minLength={12} autoComplete="new-password"/></label>
+    <label className="checkbox"><input type="checkbox" checked={encrypt} onChange={event=>setEncrypt(event.target.checked)}/>Patientendaten verschlüsseln (empfohlen)</label>
+    {encrypt&&<p>Danach erhältst du einmalig einen Wiederherstellungsschlüssel, den du getrennt verwahren musst.</p>}
+    <Messages error={error}/>
+    <button className="primary" disabled={working}>Praxis anlegen</button>
+  </form></div>;
 }

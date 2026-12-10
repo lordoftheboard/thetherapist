@@ -35,7 +35,7 @@ export function UnlockScreen({api,account,onUnlocked,onLogout,Brand}){
   </form></div>;
 }
 
-function RecoveryKey({value,onDone}){
+export function RecoveryKey({value,onDone}){
   const [stored,setStored]=useState(false);
   return <div className="recoveryKey">
     <p><b>Wiederherstellungsschlüssel.</b> Er wird nur jetzt angezeigt. Drucke ihn aus oder schreibe ihn ab und verwahre ihn getrennt vom Computer, etwa im Praxistresor. Ohne ihn sind die Daten verloren, wenn alle Passwörter vergessen werden.</p>
@@ -104,7 +104,7 @@ export function EncryptionPanel({api,Dialog,account,notify}){
     {state&&!recoveryKey&&!account.demo&&!state.switching&&<div className="sectionActions formActions">
       {enabled?<>
         <button className="outline" onClick={()=>setModal('recovery')}>Neuen Wiederherstellungsschlüssel erzeugen</button>
-        <button className="outline danger" onClick={()=>setModal('disable')}>Verschlüsselung ausschalten</button>
+        {!state.required&&<button className="outline danger" onClick={()=>setModal('disable')}>Verschlüsselung ausschalten</button>}
       </>:<button className="primary" onClick={()=>setModal('enable')}>Verschlüsselung einschalten</button>}
     </div>}
     {modal==='enable'&&<ConfirmDialog Dialog={Dialog} api={api} title="Verschlüsselung einschalten" onClose={()=>setModal(null)}

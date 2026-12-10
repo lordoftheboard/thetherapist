@@ -44,7 +44,8 @@ const rules=[
   ['*',/^\/google(?:\/(?:connect|callback))?$/,'settings'],
   ['POST',/^\/sms$/,'settings'],
   ['*',/^\/users(?:\/|$)/,'users'],
-  ['GET',/^\/audit$/,'users'],
+  ['GET',/^\/audit(?:\/export\.csv)?$/,'users'],
+  ['*',/^\/security$/,'users'],
   ['*',/^\/encryption(?:\/recovery)?$/,'users']
 ];
 
@@ -87,7 +88,7 @@ export function registerAccount(app,{registry}){
   });
   app.post('/api/account/mfa/enable',(req,res)=>{
     if(noDemo(req,res))return;
-    const pending=registry.users.get(req.user.id).totp_pending;
+    const pending=registry.users.totpPending(registry.users.get(req.user.id));
     if(!pending)return res.status(409).json({error:'Bitte starte die Einrichtung erneut.'});
     const counter=verifyCode(pending,req.body?.code);
     if(counter===null)return res.status(400).json({error:'Der Code stimmt nicht. Prüfe die Uhrzeit deines Geräts und versuche es erneut.'});
@@ -102,7 +103,7 @@ export function registerAccount(app,{registry}){
   });
 }
 
-export function registerUsers(app,{registry}){
+export function registerUsers(app,{registry,mfaForced=false,auditRetentionDays=1095}){
   const target=(req,res)=>{
     const user=registry.users.inTenant(req.account.id,req.params.id);
     if(!user)res.sendStatus(404);
@@ -159,5 +160,27 @@ export function registerUsers(app,{registry}){
     const before=Number.parseInt(req.query.before,10);
     const target=typeof req.query.target==='string'&&req.query.target?req.query.target.slice(0,100):null;
     res.json(audit.list(req.db,{before:Number.isSafeInteger(before)?before:null,target,limit:100}));
+  });
+  // Vollständiges Zugriffsprotokoll, z. B. für eine Prüfung nach einem Vorfall.
+  app.get('/api/audit/export.csv',(req,res)=>{
+    const cell=value=>{const text=String(value??'');return /[;"\n\r]/.test(text)?'"'+text.replaceAll('"','""')+'"':text;};
+    const rows=audit.all(req.db).map(entry=>[new Date(entry.at).toISOString(),entry.userName,entry.role?roles[entry.role]?.label??entry.role:'',entry.method,entry.route,entry.target,entry.status]);
+    res.set({'Content-Disposition':'attachment; filename="Zugriffsprotokoll.csv"','Cache-Control':'no-store'}).type('text/csv; charset=utf-8')
+      .send('\ufeff'+[['Zeit (UTC)','Benutzer','Rolle','Methode','Route','Datensatz','Status'],...rows].map(row=>row.map(cell).join(';')).join('\r\n')+'\r\n');
+  });
+  // Sicherheitseinstellungen der Praxis.
+  const security=req=>{
+    const account=registry.accounts.get(req.account.id);
+    const users=registry.users.list(req.account.id).filter(user=>user.active===1);
+    return {mfaRequired:mfaForced||account.mfa_required===1,mfaForced,auditRetentionDays,
+      withoutMfa:users.filter(user=>!user.totp_secret).map(user=>user.display_name)};
+  };
+  app.get('/api/security',(req,res)=>res.json(security(req)));
+  app.put('/api/security',(req,res)=>{
+    if(req.account.demo)return res.status(400).json({error:'In der Demo-Praxis nicht verfügbar.'});
+    if(typeof req.body?.mfaRequired!=='boolean')return res.status(400).json({error:'Ungültige Angabe.'});
+    if(mfaForced&&!req.body.mfaRequired)return res.status(409).json({error:'In diesem Betriebsprofil ist die Zwei-Faktor-Anmeldung Pflicht.'});
+    registry.accounts.setMfaRequired(req.account.id,req.body.mfaRequired);
+    res.json(security(req));
   });
 }

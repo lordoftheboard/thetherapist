@@ -12,7 +12,24 @@ npm run build
 npm start
 ```
 
-Die Anwendung läuft auf http://localhost:3000. Für die React-Entwicklung kann parallel `npm run dev` gestartet werden. Vite leitet die API-Zugriffe an Port 3000 weiter.
+Die Anwendung läuft auf http://localhost:3000 im Profil `local` und ist nur auf diesem Rechner erreichbar. Beim ersten Aufruf richtet ein Assistent die Praxis und das eigene Konto ein. Die Demo mit fiktiven Daten startet mit `DEMO=1 npm start`. Für die React-Entwicklung kann parallel `npm run dev` gestartet werden; Vite leitet die API-Zugriffe an Port 3000 weiter.
+
+## Betriebsprofile
+
+`PRAXIS_PROFILE` legt fest, wie Praxisraum betrieben wird. Einzelheiten stehen in [ARCHITEKTUR.md](ARCHITEKTUR.md), Abschnitt 2.
+
+- **`local`** (Standard): ein Computer, nur über `localhost` erreichbar, genau eine Praxis.
+- **`lan`**: Server im Praxisnetz, genau eine Praxis, HTTPS verpflichtend. Entweder spricht der Server selbst HTTPS (`TLS_CERT_FILE`, `TLS_KEY_FILE`, dann lauscht er auf allen Adressen), oder ein TLS-Proxy auf demselben Rechner steht davor (dann lauscht er nur auf `127.0.0.1`). `PUBLIC_URL` ist die Adresse, unter der die Praxis den Server aufruft. Beim ersten Start steht in der Konsole ein **Einrichtungscode**, den der Einrichtungsassistent abfragt.
+
+  ```sh
+  PRAXIS_PROFILE=lan PUBLIC_URL=https://praxis.lan TLS_CERT_FILE=/etc/praxisraum/cert.pem TLS_KEY_FILE=/etc/praxisraum/key.pem npm start
+  ```
+
+- **`saas`**: viele Praxen, HTTPS über einen Proxy, Verschlüsselung und Zwei-Faktor-Anmeldung sind Pflicht. Praxen werden nur über die Kommandozeile angelegt. `SERVER_KEY_FILE` muss auf eine vom Betreiber erzeugte Datei zeigen (`openssl rand -base64 32`, Rechte 600, außerhalb von `DATA_DIR`).
+
+Der **Serverschlüssel** verschlüsselt die Geheimnisse der Zwei-Faktor-Anmeldung. Bei `local` und `lan` wird er beim ersten Start unter `~/.config/praxisraum/server.key` angelegt (anderer Ort mit `SERVER_KEY_FILE`). Er gehört nicht in dasselbe Backup wie `DATA_DIR`. Geht er verloren, hilft `reset-mfa`.
+
+Bestehende Installationen: Der Demo-Modus ist nicht mehr automatisch aktiv (früher bis `DEMO=0`), und der Server lauscht ohne Profil nur noch auf `127.0.0.1`. Für einen öffentlichen Demo-Server daher `PRAXIS_PROFILE=saas DEMO=1` samt `PUBLIC_URL` und `SERVER_KEY_FILE` setzen.
 
 ## Tests
 
@@ -40,7 +57,7 @@ Eine Praxis kann über die Kommandozeile provisioniert werden. `PRACTICE_PASSWOR
 npm start -- create praxis-nord "Praxis Nord" praxisleitung
 ```
 
-Beim Betrieb mit Praxis-Login `DEMO=0` und `PUBLIC_URL=https://praxis.example.de` setzen. Für lokale Tests ist `http://localhost:3000` zulässig. Der HTTPS-Endpunkt muss extern bereitgestellt werden. Praxen werden serverseitig provisioniert. Der dabei angelegte Benutzer ist die Praxisleitung.
+Der dabei angelegte Benutzer ist die Praxisleitung. In den Profilen `local` und `lan` gibt es genau eine Praxis; `create` lehnt eine zweite ab. Im Profil `saas` schaltet `create` die Verschlüsselung ein und gibt den Wiederherstellungsschlüssel einmal aus (mit `ENCRYPT=1` auch in den anderen Profilen). Eine bestehende, unverschlüsselte Praxis stellt `PRACTICE_PASSWORD=… npm start -- enable-encryption praxis-nord praxisleitung` vor dem Wechsel nach `saas` um.
 
 ## Benutzer, Rollen und Zwei-Faktor-Anmeldung
 

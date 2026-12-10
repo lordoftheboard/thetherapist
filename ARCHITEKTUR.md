@@ -48,7 +48,22 @@ flowchart LR
 
 Eine Installation mit einer Praxis ist im Code kein Sonderfall: Sie ist eine Registry mit genau einem Mandanten. Das Profil steuert nur Bindungsadresse, Pflicht zu TLS und Verschlüsselung, Provisionierung und Demo-Modus.
 
-Heute lauscht der Server standardmäßig auf `0.0.0.0`, und der Demo-Modus ist aktiv, solange `DEMO` nicht auf `0` steht. Beides wird mit den Betriebsprofilen umgestellt (Phase 6).
+**Umgesetzt (Phase 6).** `PRAXIS_PROFILE` wählt das Profil; Standard ist `local`. Die Prüfung steckt in [`config/profile.js`](config/profile.js). Eine unzulässige Kombination bricht den Start mit einer Meldung ab, die sagt, was zu ändern ist.
+
+| | `local` | `lan` | `saas` |
+|---|---|---|---|
+| Bindung | nur Loopback; jede andere Adresse ist ein Fehler | `0.0.0.0` mit eigenem Zertifikat, sonst `127.0.0.1` hinter einem TLS-Proxy | wie `lan` |
+| TLS | – | `TLS_CERT_FILE`/`TLS_KEY_FILE` (Server spricht HTTPS selbst) oder Proxy auf demselben Rechner; ein Proxy auf einem anderen Rechner nur mit `ALLOW_PLAIN_HTTP_BEHIND_PROXY=1` | wie `lan` |
+| `PUBLIC_URL` | optional (localhost oder HTTPS), nötig für öffentliche Links | Pflicht, HTTPS | Pflicht, HTTPS |
+| Host-Prüfung | nur `localhost`, `127.0.0.1`, `[::1]` (Schutz gegen DNS-Rebinding) | – | – |
+| Praxen | genau eine; Anmeldung ohne Praxiskennung | genau eine; Anmeldung ohne Praxiskennung | viele, Anmeldung mit Praxiskennung |
+| Einrichtung | Assistent im Browser | Assistent mit einmaligem Code aus der Serverkonsole, oder Kommandozeile | nur Kommandozeile |
+| Verschlüsselung | wählbar, im Assistenten vorgewählt | wie `local` | Pflicht: `create` schaltet sie ein, Ausschalten wird abgelehnt, der Server startet nicht mit unverschlüsselten Praxen (`enable-encryption` stellt bestehende um) |
+| Zwei-Faktor-Anmeldung | wählbar je Praxis | wählbar je Praxis | Pflicht |
+| Demo | nur mit `DEMO=1` | nicht erlaubt | nur mit `DEMO=1` |
+| Serverschlüssel | `~/.config/praxisraum/server.key`, beim ersten Start erzeugt | wie `local` | `SERVER_KEY_FILE` Pflicht, vom Betreiber bereitgestellt |
+
+Der **Einrichtungscode** im Profil `lan` verhindert, dass jemand anderer im Praxisnetz die frisch installierte Praxis zuerst einrichtet und damit Praxisleitung wird. Er steht nur in der Konsole bzw. im Dienstprotokoll des Servers und verfällt mit der Einrichtung. Fehlversuche zählen wie beim Login.
 
 ## 3. Entschlüsselung auf dem Server
 
@@ -96,7 +111,7 @@ Patienten, Termine, Verlaufseinträge und Rechnungen haben eine **Revision**, di
 
 ## 5. Verschlüsselung auf Feldebene
 
-Umgesetzt in Phase 4. Die Praxisleitung schaltet die Verschlüsselung unter „Benutzer & Rollen“ ein oder aus; Standard ist vorerst aus (die Pflicht im SaaS kommt mit den Betriebsprofilen in Phase 6).
+Umgesetzt in Phase 4. Die Praxisleitung schaltet die Verschlüsselung unter „Benutzer & Rollen“ ein oder aus; der Einrichtungsassistent schlägt sie vor. Im Profil `saas` ist sie Pflicht (Abschnitt 2).
 
 ### Speicherformat
 
@@ -160,7 +175,7 @@ Einschalten erzeugt alle Schlüssel, schreibt die Fingerabdrücke der Bankbuchun
 ### Grenzen des aktuellen Stands
 
 - Klartext bleiben bewusst: IDs, Zeitstempel, Datumsangaben von Terminen und Rechnungen, Beträge, Rechnungsnummern, Status, Zuordnungen, Rufnummern in Versandaufträgen, Namen des Praxispersonals im Zugriffsprotokoll, Fragebogenvorlagen und Tarife.
-- Das TOTP-Geheimnis in der Registry ist noch nicht verschlüsselt. Es braucht einen Schlüssel des Servers, der nicht neben der Datenbank liegt; das kommt mit den Betriebsprofilen in Phase 6.
+- Das TOTP-Geheimnis in der Registry ist mit dem **Serverschlüssel** verschlüsselt, nicht mit dem Praxisschlüssel, weil es vor dem Entsperren gebraucht wird. Der Serverschlüssel liegt außerhalb von `DATA_DIR` (der Start bricht sonst ab), damit eine Kopie der Datenbanken ihn nicht enthält. Auf einem Notebook liegen beide trotzdem auf derselben Platte; dagegen hilft nur die Festplattenverschlüsselung des Betriebssystems. Geht der Serverschlüssel verloren, setzt `reset-mfa` die Zwei-Faktor-Anmeldung zurück.
 - Eine Rotation des Praxisschlüssels gibt es noch nicht. Nach einem Verdacht auf Abfluss ist heute „ausschalten und wieder einschalten“ der Weg.
 - Schemamigrationen laufen beim Öffnen der Datenbank, also ohne Schlüssel. Sie dürfen ab Migration 4 **keine Inhalte sensibler Spalten** mehr lesen oder umformen. Solche Änderungen laufen künftig wie der Moduswechsel als Job nach dem Entsperren.
 
@@ -181,11 +196,11 @@ Umgesetzt in Phase 3 (Registry-Migration 2, Praxis-Migration 3).
   Der Server ordnet jede Route über eine zentrale Tabelle (`permissionFor` in `auth/routes.js`) einer Berechtigung zu. Eine Route ohne Eintrag ist verboten, damit neue Routen nicht versehentlich offen sind. Für die Verwaltung filtert `/api/data` Verlauf und Befunde auf die Termindaten ohne Inhalt. Die Oberfläche blendet nicht erlaubte Bereiche nur aus; maßgeblich ist der Server.
 - **Schutz der Praxisleitung:** Die letzte aktive Praxisleitung kann weder deaktiviert noch herabgestuft werden; niemand kann sich selbst deaktivieren oder die eigene Rolle ändern.
 - **Neue Benutzer** bekommen ein vorläufiges Passwort und müssen es bei der ersten Anmeldung ändern. Bis dahin sperrt der Server alle Routen außer der Passwortänderung.
-- **Zwei-Faktor-Anmeldung (TOTP, RFC 6238)** richtet jeder Benutzer unter „Mein Konto“ ein. Ein Code gilt nur einmal (gespeicherter letzter Zähler). Die Praxisleitung kann die Zwei-Faktor-Anmeldung eines Benutzers zurücksetzen. Eine Pflicht je Praxis kommt mit den Betriebsprofilen in Phase 6 (im SaaS Pflicht, lokal und im Praxisnetz empfohlen). Das TOTP-Geheimnis ist in der Klassifikation als sensibel markiert; es wird mit einem Schlüssel des Servers verschlüsselt, sobald die Betriebsprofile (Phase 6) festlegen, wo dieser liegt.
+- **Zwei-Faktor-Anmeldung (TOTP, RFC 6238)** richtet jeder Benutzer unter „Mein Konto“ ein. Ein Code gilt nur einmal (gespeicherter letzter Zähler). Die Praxisleitung kann die Zwei-Faktor-Anmeldung eines Benutzers zurücksetzen. Die Praxisleitung kann sie für alle Benutzer verpflichtend machen; im Profil `saas` ist sie immer Pflicht. Wer sie dann noch nicht eingerichtet hat, kann nach der Anmeldung nur die Einrichtung aufrufen (wie beim vorläufigen Passwort). Das TOTP-Geheimnis ist mit dem Serverschlüssel verschlüsselt (Abschnitt 5); ältere Klartext-Geheimnisse werden beim Start umgestellt.
 - **Anmeldeschutz:** Nur fehlgeschlagene Anmeldungen zählen, getrennt je IP-Adresse und je Praxis und Benutzer. Ein unbekannter Benutzer kostet dieselbe Rechenzeit wie ein falsches Passwort.
-- **Zugriffsprotokoll** (`audit_log` in der Praxisdatenbank): Zeit, Benutzer, Rolle, Methode, Route mit `:id` statt IDs, betroffene ID und HTTP-Status, für jeden Aufruf unter `/api` sowie An- und Abmeldung. Keine Inhalte, keine Suchbegriffe. Die Praxisleitung sieht es unter „Benutzer & Rollen“. Aufbewahrungsfrist und Export folgen mit Phase 6.
+- **Zugriffsprotokoll** (`audit_log` in der Praxisdatenbank): Zeit, Benutzer, Rolle, Methode, Route mit `:id` statt IDs, betroffene ID und HTTP-Status, für jeden Aufruf unter `/api` sowie An- und Abmeldung. Keine Inhalte, keine Suchbegriffe. Die Praxisleitung sieht es unter „Benutzer & Rollen“ und kann es vollständig als CSV exportieren. Einträge werden nach `AUDIT_RETENTION_DAYS` (Standard 1095 Tage, mindestens 30) täglich gelöscht.
 - **Notfallzugang** ohne Oberfläche, nur mit Zugriff auf den Server:
-  `PRACTICE_PASSWORD=… npm start -- reset-password <praxis> <benutzer>` setzt ein vorläufiges Passwort, `npm start -- reset-mfa <praxis> <benutzer>` entfernt die Zwei-Faktor-Anmeldung. Bei eingeschalteter Verschlüsselung ersetzt `reset-password` den Zugang zu den Daten nicht (Abschnitt 5, „Entsperren und Sperren“).
+  `PRACTICE_PASSWORD=… npm start -- reset-password <praxis> <benutzer>` setzt ein vorläufiges Passwort, `npm start -- reset-mfa <praxis> <benutzer>` entfernt die Zwei-Faktor-Anmeldung, `PRACTICE_PASSWORD=… npm start -- enable-encryption <praxis> <benutzer>` schaltet die Verschlüsselung mit dem Passwort dieses Benutzers ein und gibt den Wiederherstellungsschlüssel aus. Bei eingeschalteter Verschlüsselung ersetzt `reset-password` den Zugang zu den Daten nicht (Abschnitt 5, „Entsperren und Sperren“).
 - **Schlüsselkopien:** Ein neuer Benutzer bekommt die Kopie des Praxisschlüssels von der entsperrten Praxis. Beim Deaktivieren wird sie gelöscht. Was der Benutzer bereits gesehen oder exportiert hat, bleibt bei ihm; eine Rotation des Praxisschlüssels ist noch offen (Abschnitt 5).
 
 ## 7. Rechnungsversand
@@ -235,7 +250,7 @@ Umgesetzt in Phase 3 (Registry-Migration 2, Praxis-Migration 3).
 | 3 | Mehrere Benutzer in der Registry, Rollen mit serverseitiger Prüfung jeder Route, Zugriffsprotokoll, Zwei-Faktor-Anmeldung, Passwortwechsel, Notfallbefehle | erledigt |
 | 4 | Feldverschlüsselung mit `none`/`aead`, Schlüsselhierarchie, Entsperren beim Login, Wiederherstellungsschlüssel, Wechsel des Modus, Suchindex für Bankbuchungen, Versandaufträge, Eingang für öffentliche Fragebögen | erledigt |
 | 5 | Rechnungs-PDFs mit AES-256 (Revision 6), Kennwort je Patient, Download-Link mit eigenem Schlüssel aus dem Token, CSV-Export | erledigt |
-| 6 | Betriebsprofile `local`/`lan`/`saas`, Demo nur ausdrücklich, Bindung an `127.0.0.1` für `local` | offen |
+| 6 | Betriebsprofile `local`/`lan`/`saas`, Demo nur ausdrücklich, Bindung an `127.0.0.1` für `local`, HTTPS, Einrichtungsassistent, Pflichten im SaaS, Serverschlüssel für TOTP, Zwei-Faktor-Pflicht je Praxis, Aufbewahrung und Export des Zugriffsprotokolls | erledigt |
 | später | Entschlüsselung im Client für SaaS (Abschnitt 10), falls SaaS angeboten wird | zurückgestellt |
 
 Phase 3 ist auch ohne Verschlüsselung nutzbar, Phase 4 setzt die Benutzer aus Phase 3 voraus. Jede Phase muss im Modus `none` vollständig funktionieren.

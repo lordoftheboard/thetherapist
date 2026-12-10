@@ -22,10 +22,13 @@ function freePort(){
   });
 }
 
-export function createPractice(dataDir, slug, name, user, password){
+// Der Serverschlüssel liegt neben, nicht in DATA_DIR (wie im Betrieb verlangt).
+export const serverKeyFile = dataDir => dataDir + '.server.key';
+
+export function createPractice(dataDir, slug, name, user, password, env = {}){
   execFileSync(process.execPath, ['server.js', 'create', slug, name, user], {
     cwd: root,
-    env: {...process.env, DATA_DIR: dataDir, PRACTICE_PASSWORD: password},
+    env: {...process.env, DATA_DIR: dataDir, SERVER_KEY_FILE: serverKeyFile(dataDir), PRACTICE_PASSWORD: password, ...env},
     stdio: 'pipe'
   });
 }
@@ -34,7 +37,7 @@ export async function startServer({dataDir = tempDir(), env = {}} = {}){
   const port = await freePort();
   const child = spawn(process.execPath, ['server.js'], {
     cwd: root,
-    env: {...process.env, DATA_DIR: dataDir, PORT: String(port), PRACTICE_BIND_ADDRESS: '127.0.0.1', DEMO: '1', ...env},
+    env: {...process.env, DATA_DIR: dataDir, SERVER_KEY_FILE: serverKeyFile(dataDir), PORT: String(port), PRACTICE_BIND_ADDRESS: '127.0.0.1', DEMO: '1', ...env},
     stdio: ['ignore', 'pipe', 'pipe']
   });
   let output = '';
@@ -90,4 +93,5 @@ export function client(base, initialCookie = ''){
 
 export function cleanup(dir){
   rmSync(dir, {recursive: true, force: true});
+  rmSync(serverKeyFile(dir), {force: true});
 }

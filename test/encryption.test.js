@@ -150,7 +150,7 @@ test('Verschlüsselung einschalten, sperren, entsperren, wiederherstellen und au
     assert.equal(disabled.status, 200, JSON.stringify(disabled.data));
     assert.equal((await waitForSwitch(api)).mode, 'none');
     assert.deepEqual(rawPatients(dataDir).map(row => row.type), ['text', 'text']);
-    assert.equal((await api.get('/api/data')).data.findings.find(item => item.kind === 'session').notes, 'Knie schmerzt');
+    assert.equal((await api.get('/api/data')).data.findings.find(item => item.kind === 'session' && item.patient === patient.id).notes, 'Knie schmerzt');
   } finally {
     await server.stop();
     cleanup(dataDir);

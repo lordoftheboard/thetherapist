@@ -582,3 +582,11 @@ main section.panel + section.panel:not(.settingsGrid > *) { margin-top: 16px; }
 .downloadUrl { overflow-wrap: anywhere; }
 .publicDownload .panel { display: grid; gap: 12px; justify-items: start; padding: 22px; }
 .publicDownload .panel p { display: flex; align-items: center; gap: 6px; margin: 0; }
+
+/* Betriebsprofile */
+.securityBody { padding: 0 16px 16px; display: grid; gap: 10px; justify-items: start; }
+.securityBody p { margin: 0; }
+.setupForm small { font-weight: 400; color: var(--muted); }
+.login label.checkbox, .securityBody label.checkbox { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+.login label.checkbox input, .securityBody label.checkbox input { width: auto; margin: 0; }
+.securityBody { font-size: 13px; }

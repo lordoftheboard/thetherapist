@@ -20,8 +20,8 @@ import {BankSettings, OutstandingCard, PatientBalance, PatientPayments, PaymentR
 import {defaultTherapyType,therapyTypes,positionModes} from '../tariff-types.js';
 import {TariffSettings,InvoicePositionTable,InvoiceQuote} from './tariffs.jsx';
 import {QuestionnaireBuilder,PatientQuestionnaires,PublicQuestionnaire} from './questionnaire.jsx';
-import {AccountPage,PasswordChangeScreen,UsersPage} from './users.jsx';
-import {UnlockScreen} from './encryption.jsx';
+import {AccountPage,PasswordChangeScreen,UsersPage,MfaRequiredScreen,SetupScreen} from './users.jsx';
+import {UnlockScreen,RecoveryKey} from './encryption.jsx';
 
 const nav=[['home','Übersicht',LayoutDashboard],['calendar','Kalender',CalendarDays],['patients','Patienten',Users],['findings','Befunde',FileText],['invoices','Rechnungen',Receipt],['receipts','Zahlungseingänge',Landmark],['reminders','Erinnerungen',Bell],['questionnaire','Anamnese-Fragebogen',ClipboardPen],['tariffs','Tarifverwaltung',Tags],['mail','Mail-Ausgang',Mail],['settings','Einstellungen',Settings],['users','Benutzer & Rollen',UserCog],['account','Mein Konto',KeyRound]];
 // Welche Berechtigung eine Seite braucht; die Prüfung selbst macht der Server.
@@ -59,6 +59,8 @@ async function api(url,method='GET',body,headers={}){
   const result=await res.json().catch(()=>({}));
   // Gesperrte Praxis (z. B. nach einem Neustart des Servers): Entsperren anzeigen.
   if(res.status===423) window.dispatchEvent(new Event('praxis-locked'));
+  // Zwei-Faktor-Pflicht wurde eingeschaltet: Einrichtung anzeigen.
+  if(res.status===403&&result.mfaSetup) window.dispatchEvent(new Event('praxis-mfa-setup'));
   if(!res.ok) throw Object.assign(Error(result.error||'Die Anfrage ist fehlgeschlagen.'),{status:res.status,result});
   return result;
 }
@@ -298,10 +300,11 @@ function App(){
   const protocolAppointment=patientView==='protokoll'?data.appointments.find(item=>item.id===appointmentId&&item.patient===patientId&&!item.cancelled):undefined;
   const [outstanding,setOutstanding]=useState(null), [outstandingError,setOutstandingError]=useState('');
   const [mfaStep,setMfaStep]=useState(false);
+  const [server,setServer]=useState({});
   const page=nav.some(([id])=>id===section)&&allowedPage(account,section)?section:'home';
   const visibleNav=nav.filter(([id])=>allowedPage(account,id));
   useEffect(()=>{
-    if(page!=='home'||!account||account.mustChangePassword||account.locked)return;
+    if(page!=='home'||!account||account.mustChangePassword||account.locked||account.mfaSetupRequired)return;
     let active=true;
     setOutstandingError('');
     api('banking/outstanding').then(items=>{if(active)setOutstanding(items);}).catch(cause=>{if(active)setOutstandingError(cause.message);});
@@ -328,13 +331,14 @@ function App(){
   async function load(autoDemo){
     let result=await api('session');
     setDemoAvailable(result.demoAvailable);
+    setServer({profile:result.profile,singlePractice:result.singlePractice,practice:result.practice,setup:result.setup});
     if(!result.account&&result.demoAvailable&&autoDemo){
       await api('demo','POST',{});
       result=await api('session');
       if(!result.account) throw Error('Die Demo-Sitzung wurde nicht gespeichert. Öffne den direkten Vorschau-Link in einem eigenen Tab und erlaube Cookies für diese Seite.');
     }
     setAccount(result.account);
-    if(result.account&&!result.account.mustChangePassword&&!result.account.locked) await refresh();
+    if(result.account&&!result.account.mustChangePassword&&!result.account.locked&&!result.account.mfaSetupRequired) await refresh();
     setReady(true);
   }
   useEffect(()=>{
@@ -349,8 +353,10 @@ function App(){
   },[account]);
   useEffect(()=>{
     const locked=()=>setAccount(previous=>previous&&{...previous,locked:true});
+    const mfa=()=>setAccount(previous=>previous&&{...previous,mfaSetupRequired:true});
     window.addEventListener('praxis-locked',locked);
-    return ()=>window.removeEventListener('praxis-locked',locked);
+    window.addEventListener('praxis-mfa-setup',mfa);
+    return ()=>{window.removeEventListener('praxis-locked',locked);window.removeEventListener('praxis-mfa-setup',mfa);};
   },[]);
   useEffect(()=>{if(!toast)return;const id=setTimeout(()=>setToast(''),4000);return ()=>clearTimeout(id);},[toast]);
   const patient=id=>data.patients.find(p=>p.id===id);
@@ -465,8 +471,10 @@ function App(){
   const actionType=['home','calendar'].includes(page)?'appointments':page;
   const searchResults=data.patients.filter(p=>p.name.toLowerCase().includes(query.trim().toLowerCase()));
   if(!ready)return <div className="loading"><Brand/><p>Praxis wird geladen …</p></div>;
-  if(!account)return <div className="loading"><Brand/><form className="panel login" onSubmit={e=>{e.preventDefault();const values=Object.fromEntries(new FormData(e.currentTarget));perform(async()=>{try{await api('login','POST',values);}catch(cause){if(cause.result?.mfaRequired)setMfaStep(true);throw cause;}setMfaStep(false);rememberSignOut(false);await load(false);});}}><h1>Praxis anmelden</h1><label>Praxiskennung<input name="slug" required autoComplete="organization"/></label><label>Benutzername<input name="user" required autoComplete="username"/></label><label>Passwort<input type="password" name="password" required autoComplete="current-password"/></label>{mfaStep&&<label>Code aus der Authenticator-App<input name="code" required autoFocus inputMode="numeric" autoComplete="one-time-code"/></label>}{error&&<p className="error">{error}</p>}<button className="primary" disabled={working}>Anmelden</button>{demoAvailable&&<button type="button" className="outline" disabled={working} onClick={()=>perform(async()=>{rememberSignOut(false);await load(true);})}>Demo öffnen</button>}</form></div>;
+  if(!account&&server.setup)return <SetupScreen api={api} setup={server.setup} profile={server.profile} Brand={Brand} RecoveryKey={RecoveryKey} onDone={()=>{rememberSignOut(false);return load(false);}}/>;
+  if(!account)return <div className="loading"><Brand/><form className="panel login" onSubmit={e=>{e.preventDefault();const values=Object.fromEntries(new FormData(e.currentTarget));perform(async()=>{try{await api('login','POST',values);}catch(cause){if(cause.result?.mfaRequired)setMfaStep(true);throw cause;}setMfaStep(false);rememberSignOut(false);await load(false);});}}><h1>{server.practice?server.practice.name:'Praxis anmelden'}</h1>{server.practice&&<p>Anmelden</p>}{!server.singlePractice&&<label>Praxiskennung<input name="slug" required autoComplete="organization"/></label>}<label>Benutzername<input name="user" required autoComplete="username"/></label><label>Passwort<input type="password" name="password" required autoComplete="current-password"/></label>{mfaStep&&<label>Code aus der Authenticator-App<input name="code" required autoFocus inputMode="numeric" autoComplete="one-time-code"/></label>}{error&&<p className="error">{error}</p>}<button className="primary" disabled={working}>Anmelden</button>{demoAvailable&&<button type="button" className="outline" disabled={working} onClick={()=>perform(async()=>{rememberSignOut(false);await load(true);})}>Demo öffnen</button>}</form></div>;
   if(account.mustChangePassword)return <PasswordChangeScreen api={api} account={account} Brand={Brand} onChanged={()=>load(false)} onLogout={logout}/>;
+  if(account.mfaSetupRequired)return <MfaRequiredScreen api={api} account={account} Brand={Brand} onChanged={()=>load(false)} onLogout={logout}/>;
   if(account.locked)return <UnlockScreen api={api} account={account} Brand={Brand} onUnlocked={()=>load(false)} onLogout={logout}/>;
   const calendar=<Calendar key={page} appointments={data.appointments} patients={data.patients} onEdit={a=>edit('appointments',a)} onAdd={(date,time)=>edit('appointments',{date,time})} google={data.settings.googleConnected} onError={notify}/>;
   const activePatient=page==='patients'&&patientId?patient(patientId):null;

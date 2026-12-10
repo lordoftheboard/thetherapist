@@ -75,5 +75,12 @@ export const registryMigrations=[
         CREATE INDEX download_tokens_expires ON download_tokens(expires);
       `);
     }
+  },
+  {
+    version:4,
+    name:'Zwei-Faktor-Pflicht je Praxis',
+    up(db){
+      db.exec('ALTER TABLE accounts ADD COLUMN mfa_required INTEGER NOT NULL DEFAULT 0');
+    }
   }
 ];

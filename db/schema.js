@@ -78,10 +78,10 @@ export const rowKeys={
 };
 
 export const registryColumns={
-  accounts:{id:S,slug:S,name:G,demo:S},
-  // Das TOTP-Geheimnis ist ein Anmeldegeheimnis. Es wird mit einem Schlüssel
-  // des Servers verschlüsselt, sobald die Betriebsprofile (Phase 6) festlegen,
-  // wo dieser liegt. Bis dahin Klartext.
+  accounts:{id:S,slug:S,name:G,demo:S,mfa_required:S},
+  // Das TOTP-Geheimnis ist ein Anmeldegeheimnis. Es wird mit dem Schlüssel
+  // des Servers verschlüsselt (crypto/server-key.js), nicht mit dem
+  // Praxisschlüssel, weil es vor dem Entsperren gebraucht wird.
   users:{id:S,tenant:S,username:S,display_name:G,role:S,salt:S,hash:S,must_change_password:S,
     totp_secret:X,totp_pending:X,totp_last:S,active:S,created:S},
   sessions:{token:S,user:S,expires:S},

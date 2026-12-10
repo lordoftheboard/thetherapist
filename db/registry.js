@@ -7,6 +7,10 @@ import {randomUUID} from 'node:crypto';
 import {migrate} from './migrate.js';
 import {registryMigrations} from './registry-migrations.js';
 import {savepoint} from './transaction.js';
+import {seal,open,context,isSealed} from '../crypto/envelope.js';
+import {serverSubkey} from '../crypto/server-key.js';
+
+export class TotpKeyError extends Error {}
 
 // Benutzer ohne Geheimnisse, wie ihn Routen und Oberfläche sehen.
 export const publicUser=user=>user&&({
@@ -14,10 +18,23 @@ export const publicUser=user=>user&&({
   active:user.active===1,mfa:Boolean(user.totp_secret),mustChangePassword:user.must_change_password===1,created:user.created
 });
 
-export function openRegistry(dataDir){
+// serverKey schützt die TOTP-Geheimnisse. Ohne ihn (nur für Werkzeuge, die
+// keine Anmeldung brauchen) bleiben neue Geheimnisse Klartext.
+export function openRegistry(dataDir,{serverKey=null}={}){
   const db=new DatabaseSync(join(dataDir,'accounts.sqlite'));
   db.exec('PRAGMA foreign_keys=ON');
   migrate(db,registryMigrations,'accounts.sqlite');
+  const totpKey=serverKey&&serverSubkey(serverKey,'totp');
+  // Ausstehendes und aktives Geheimnis teilen sich den Kontext, weil
+  // enableTotp den Wert unverändert von totp_pending nach totp_secret kopiert.
+  const totpContext=id=>context('registry','users','totp',[id]);
+  const sealTotp=(id,secret)=>totpKey?seal(totpKey,1,secret,totpContext(id)):secret;
+  const openTotp=(id,value)=>{
+    if(value==null||!isSealed(value))return value??null;
+    if(!totpKey)throw new TotpKeyError('Ohne Serverschlüssel ist das TOTP-Geheimnis nicht lesbar.');
+    try{return open(value,totpContext(id),()=>totpKey);}
+    catch{throw new TotpKeyError('Das TOTP-Geheimnis passt nicht zum Serverschlüssel. Mit reset-mfa zurücksetzen oder den richtigen SERVER_KEY_FILE angeben.');}
+  };
   const users={
     create({tenant,username,displayName,role,salt=null,hash=null,mustChangePassword=false}){
       const id=randomUUID();
@@ -47,7 +64,21 @@ export function openRegistry(dataDir){
         db.prepare('DELETE FROM sessions WHERE user=? AND token IS NOT ?').run(id,keepSession);
       });
     },
-    setPendingTotp:(id,secret)=>db.prepare('UPDATE users SET totp_pending=? WHERE id=?').run(secret,id),
+    setPendingTotp:(id,secret)=>db.prepare('UPDATE users SET totp_pending=? WHERE id=?').run(sealTotp(id,secret),id),
+    // Entschlüsselte Geheimnisse für die Prüfung eines Codes.
+    totpSecret:user=>openTotp(user.id,user.totp_secret),
+    totpPending:user=>openTotp(user.id,user.totp_pending),
+    // Verschlüsselt Geheimnisse aus der Zeit vor dem Serverschlüssel.
+    sealPlainTotp(){
+      if(!totpKey)return 0;
+      const rows=db.prepare("SELECT id,totp_secret,totp_pending FROM users WHERE typeof(totp_secret)='text' OR typeof(totp_pending)='text'").all();
+      savepoint(db,()=>{for(const row of rows){
+        db.prepare('UPDATE users SET totp_secret=?,totp_pending=? WHERE id=?').run(
+          row.totp_secret==null||isSealed(row.totp_secret)?row.totp_secret:sealTotp(row.id,row.totp_secret),
+          row.totp_pending==null||isSealed(row.totp_pending)?row.totp_pending:sealTotp(row.id,row.totp_pending),row.id);
+      }});
+      return rows.length;
+    },
     enableTotp:(id,counter)=>db.prepare('UPDATE users SET totp_secret=totp_pending,totp_pending=NULL,totp_last=? WHERE id=? AND totp_pending IS NOT NULL').run(counter,id).changes>0,
     disableTotp:id=>db.prepare('UPDATE users SET totp_secret=NULL,totp_pending=NULL,totp_last=NULL WHERE id=?').run(id),
     // Merkt sich den zuletzt verwendeten Zeitschritt; false, wenn er schon verwendet wurde.
@@ -64,6 +95,9 @@ export function openRegistry(dataDir){
         });
       },
       get:id=>db.prepare('SELECT * FROM accounts WHERE id=?').get(id),
+      setMfaRequired:(id,required)=>db.prepare('UPDATE accounts SET mfa_required=? WHERE id=?').run(required?1:0,id),
+      // Praxen mit echtem Login samt Namen, für Einzelpraxis-Profile.
+      practices:()=>db.prepare('SELECT id,slug,name FROM accounts WHERE demo=0 ORDER BY rowid').all(),
       bySlug:slug=>db.prepare('SELECT * FROM accounts WHERE slug=?').get(slug),
       // Praxen mit echtem Login, z. B. für den SMS-Hintergrundjob.
       withLogin:()=>db.prepare('SELECT id FROM accounts WHERE demo=0').all().map(row=>row.id)
@@ -73,12 +107,12 @@ export function openRegistry(dataDir){
       create:(tokenHash,user,expires)=>db.prepare('INSERT INTO sessions (token,user,expires) VALUES (?,?,?)').run(tokenHash,user,expires),
       // Praxis und Benutzer zu einer gültigen Sitzung eines aktiven Benutzers.
       lookup(tokenHash,now=Date.now()){
-        const row=db.prepare(`SELECT a.id AS account_id,a.slug,a.name,a.demo,u.* FROM sessions s
+        const row=db.prepare(`SELECT a.id AS account_id,a.slug,a.name,a.demo,a.mfa_required AS account_mfa_required,u.* FROM sessions s
           JOIN users u ON u.id=s.user JOIN accounts a ON a.id=u.tenant
           WHERE s.token=? AND s.expires>? AND u.active=1`).get(tokenHash,now);
         if(!row)return null;
-        const {account_id,slug,name,demo,...user}=row;
-        return {account:{id:account_id,slug,name,demo:demo===1},user};
+        const {account_id,slug,name,demo,account_mfa_required,...user}=row;
+        return {account:{id:account_id,slug,name,demo:demo===1,mfa_required:account_mfa_required},user};
       },
       delete:tokenHash=>db.prepare('DELETE FROM sessions WHERE token=?').run(tokenHash),
       prune:(now=Date.now())=>db.prepare('DELETE FROM sessions WHERE expires<=?').run(now),

@@ -315,7 +315,7 @@ export function status(db){
 
 // --- Routen für die Praxisleitung ---
 
-export function registerEncryption(app,{registry}){
+export function registerEncryption(app,{registry,required=false}){
   const confirm=(req,res)=>{
     if(req.account.demo){res.status(400).json({error:'In der Demo-Praxis lässt sich die Verschlüsselung nicht einschalten.'});return false;}
     if(!verifyPassword(req.body?.password,req.user)){res.status(403).json({error:'Das Passwort ist nicht korrekt.'});return false;}
@@ -324,7 +324,7 @@ export function registerEncryption(app,{registry}){
   const report=req=>{
     const current=status(req.db);
     const holders=new Set(current.holders);
-    return {...current,holders:undefined,users:registry.users.list(req.account.id).filter(user=>user.active===1)
+    return {...current,required,holders:undefined,users:registry.users.list(req.account.id).filter(user=>user.active===1)
       .map(user=>({id:user.id,displayName:user.display_name,hasKey:holders.has(user.id)}))};
   };
   app.get('/api/encryption',(req,res)=>res.json(report(req)));
@@ -335,6 +335,7 @@ export function registerEncryption(app,{registry}){
       return res.json({...report(req),recoveryKey});
     }
     if(req.body.mode==='none'){
+      if(required)return res.status(409).json({error:'In diesem Betriebsprofil ist die Verschlüsselung Pflicht.'});
       disable(req.db);
       return res.json(report(req));
     }
