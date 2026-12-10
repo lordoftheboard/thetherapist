@@ -120,7 +120,7 @@ test('Bankimport ordnet Zahlungen zu und erkennt Duplikate', async () => {
   const {patient, draft} = await billedPatient(api, {name: 'Erika Muster', iban: 'AT611904300234573201'});
   await api.post('/api/invoices/' + draft.id + '/issue');
   const csv = 'Buchungsdatum;Betrag;Partner IBAN;Zahlungspartner;Verwendungszweck\n' +
-    new Date().toISOString().slice(0, 10) + ';80,00;AT611904300234573201;Erika Muster;Therapie\n';
+    new Intl.DateTimeFormat('sv-SE', {timeZone: 'Europe/Berlin'}).format() + ';80,00;AT611904300234573201;Erika Muster;Therapie\n';
   const upload = body => fetch(server.base + '/api/banking/accounts/' + account.data.id + '/import', {
     method: 'POST', body, headers: {'Content-Type': 'text/csv', Cookie: api.cookie()}
   }).then(response => response.json());
