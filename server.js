@@ -1,5 +1,6 @@
 import {cleanEmail,validEmail} from './mail-policy.js';
 import {registerFakeMail} from './fake-mail.js';
+import {registerPublicDownloads,pruneDownloads,registerInvoiceDelivery} from './invoice-delivery.js';
 import {registerBillingSchedule} from './billing-schedule.js';
 import {registerInvoiceLifecycle,snapshotLegacyInvoices} from './invoice-lifecycle.js';
 import {invoicePresentation,registerInvoicePdf} from './invoice-pdf.js';
@@ -234,6 +235,8 @@ function lockIdle(tenant){
   if(vault.isUnlocked(tenant)&&!registry.sessions.activeInTenant(tenant))vault.lock(tenant);
 }
 setInterval(()=>{for(const tenant of vault.tenants())lockIdle(tenant);},60000).unref();
+// Abgelaufene Download-Links samt Datei entfernen.
+setInterval(()=>{try{pruneDownloads({registry,database});}catch{console.error('Aufräumen der Download-Links fehlgeschlagen.');}},600000).unref();
 // Entsperrt nach einem Neustart des Servers oder mit dem Wiederherstellungsschlüssel.
 app.post('/api/unlock',(req,res)=>{
   if(!req.account) return res.status(401).json({error:'Bitte melde dich an.'});
@@ -262,6 +265,7 @@ app.post('/api/unlock',(req,res)=>{
   res.json({ok:true});
 });
 registerPublicQuestionnaires(app,registry,database);
+registerPublicDownloads(app,{registry,database,setting});
 app.use('/api',(req,res,next)=>{
   if(!req.account) return res.status(401).json({error:'Bitte melde dich an.'});
   req.db=database(req.account.id);
@@ -295,7 +299,8 @@ registerBanking(app,records);
 registerTariffs(app,get,berlin);
 registerBillingSchedule(app,{records,setting,set,today:berlin,timestamp:berlinTimestamp});
 registerInvoicePdf(app,{get,setting,set});
-registerFakeMail(app,{get,setting});
+registerFakeMail(app,{get,setting,registry,publicUrl});
+registerInvoiceDelivery(app,{get,records});
 registerInvoiceLifecycle(app,{get,save,records,setting,today:berlin});
 const googleEnabled = Boolean(publicUrl && process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 const localTessdata=join(base,'tessdata');
@@ -668,7 +673,7 @@ async function sendReminders(){
 setInterval(()=>sendReminders().catch(()=>console.error('SMS-Lauf fehlgeschlagen.')),60000).unref();
 app.use('/api',(req,res)=>res.sendStatus(404));
 if(existsSync('dist/index.html')){
-  app.get('/fragebogen',(req,res)=>{
+  app.get(['/fragebogen','/rechnung'],(req,res)=>{
     res.set({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex'});
     res.sendFile(resolve('dist/index.html'));
   });

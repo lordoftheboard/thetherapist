@@ -64,5 +64,16 @@ export const registryMigrations=[
         CREATE INDEX sessions_user ON sessions(user);
       `);
     }
+  },
+  {
+    version:3,
+    name:'Download-Links für Rechnungen',
+    up(db){
+      // Wie questionnaire_tokens: nur der SHA-256 des Tokens und die Praxis.
+      db.exec(`
+        CREATE TABLE download_tokens (id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
+        CREATE INDEX download_tokens_expires ON download_tokens(expires);
+      `);
+    }
   }
 ];

@@ -16,10 +16,10 @@ test('Neue Datenbanken erhalten das aktuelle Schema', () => {
   try {
     const registry = openRegistry(dir);
     assert.equal(schemaVersion(registry.db), registryMigrations.length);
-    assert.deepEqual(tables(registry.db), ['accounts', 'questionnaire_tokens', 'sessions', 'users']);
+    assert.deepEqual(tables(registry.db), ['accounts', 'download_tokens', 'questionnaire_tokens', 'sessions', 'users']);
     const db = tenantPool(dir)('praxis');
     assert.equal(schemaVersion(db), tenantMigrations.length);
-    for (const name of ['patients', 'appointments', 'findings', 'invoices', 'invoice_sessions', 'invoice_positions', 'settings', 'photos', 'session_photos', 'anamnesis_scans', 'shipments', 'questionnaire_responses', 'bank_bookings', 'billing_rates', 'invoice_documents', 'sent_mail']) {
+    for (const name of ['patients', 'appointments', 'findings', 'invoices', 'invoice_sessions', 'invoice_positions', 'settings', 'photos', 'session_photos', 'anamnesis_scans', 'shipments', 'questionnaire_responses', 'bank_bookings', 'billing_rates', 'invoice_documents', 'sent_mail', 'patient_secrets', 'downloads']) {
       assert.ok(tables(db).includes(name), name);
     }
     assert.ok(!tables(db).includes('records'));

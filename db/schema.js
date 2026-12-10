@@ -6,11 +6,13 @@
 //   sensitive – Patientenbezogene Inhalte. Im Modus aead verschlüsselt.
 //   dispatch  – Patientendaten, die bewusst Klartext bleiben, weil
 //               Hintergrundaufgaben sie ohne entsperrte Praxis brauchen.
+//   token     – Mit einem Schlüssel aus einem Link verschlüsselt, den nur der
+//               Empfänger kennt. Unabhängig vom Modus der Praxis.
 //
 // test/schema.test.js prüft, dass jede Spalte jeder Tabelle hier eingestuft ist.
 // Eine neue Spalte ohne Einstufung lässt den Test fehlschlagen.
 
-const S='structure', G='general', X='sensitive', D='dispatch';
+const S='structure', G='general', X='sensitive', D='dispatch', T='token';
 
 export const tenantColumns={
   patients:{id:S,revision:S,name:X,email:X,phone:X,birth:X,sms:S,iban:X,street:X,postcode:X,city:X,country:X,
@@ -59,7 +61,9 @@ export const tenantColumns={
   // Nur IDs, Routen und Status. user_name ist der Name von Praxispersonal.
   audit_log:{id:S,at:S,user:S,user_name:G,role:S,method:S,route:S,target:S,status:S},
 
-  sent_mail:{id:S,invoice:S,number:S,recipient:X,subject:X,body:X,sentAt:S,filename:X,pdf:X},
+  sent_mail:{id:S,invoice:S,number:S,recipient:X,subject:X,body:X,sentAt:S,filename:X,pdf:X,delivery:S,protected:S},
+  patient_secrets:{patient:S,pdf_password:X},
+  downloads:{id:S,invoice:S,mail:S,filename:S,pdf:T,protected:S,created:S,expires:S,max_downloads:S,downloads:S},
   mail_delivery:{id:S,sender:G,mode:S,state:S}
 };
 
@@ -69,7 +73,7 @@ export const rowKeys={
   patients:['id'],appointments:['id'],findings:['id'],invoices:['id'],
   invoice_positions:['invoice','position'],invoice_documents:['id'],
   photos:['patient'],session_photos:['id'],anamnesis_scans:['photo'],
-  secrets:['name'],inbox:['id'],questionnaire_responses:['id'],
+  secrets:['name'],inbox:['id'],patient_secrets:['patient'],questionnaire_responses:['id'],
   bank_bookings:['account','fingerprint','occurrence'],sent_mail:['id']
 };
 
@@ -81,5 +85,6 @@ export const registryColumns={
   users:{id:S,tenant:S,username:S,display_name:G,role:S,salt:S,hash:S,must_change_password:S,
     totp_secret:X,totp_pending:X,totp_last:S,active:S,created:S},
   sessions:{token:S,user:S,expires:S},
-  questionnaire_tokens:{id:S,tenant:S,expires:S}
+  questionnaire_tokens:{id:S,tenant:S,expires:S},
+  download_tokens:{id:S,tenant:S,expires:S}
 };

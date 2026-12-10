@@ -71,7 +71,7 @@ Die Fachlogik (PDF-Erzeugung, Tarife, Rechnungsstatus, Bankabgleich, Dashboard, 
 
 ## 4. Datenmodell und Feldklassifikation
 
-Jede Spalte wird in [`db/schema.js`](db/schema.js) einer von drei Klassen zugeordnet. [`test/schema.test.js`](test/schema.test.js) schlägt fehl, wenn eine Tabelle oder Spalte keine Klasse hat.
+Jede Spalte wird in [`db/schema.js`](db/schema.js) einer Klasse zugeordnet. [`test/schema.test.js`](test/schema.test.js) schlägt fehl, wenn eine Tabelle oder Spalte keine Klasse hat.
 
 | Klasse | Inhalt | Speicherung |
 |---|---|---|
@@ -79,6 +79,7 @@ Jede Spalte wird in [`db/schema.js`](db/schema.js) einer von drei Klassen zugeor
 | **Allgemein** | Einstellungen ohne Geheimnisse, Fragebogenvorlagen, Tarife, Praxisanschrift | Klartext |
 | **Sensibel** | Patientenstammdaten, Verlauf, Befunde, Fotos, Scans, OCR-Text, Fragebogenantworten, Unterschriften, Rechnungsinhalte, Rechnungsdokumente, Mailtexte, Bankbuchungstexte, IBAN, OAuth-Tokens | Verschlüsselungsformat aus Abschnitt 5 |
 | **Versand** | Rufnummern in SMS-Versandaufträgen | Klartext, damit der Versand ohne entsperrte Praxis läuft (Abschnitt 5) |
+| **Token** | Rechnungsdateien hinter Download-Links | immer verschlüsselt, mit einem Schlüssel aus dem Link selbst (Abschnitt 7) |
 
 Leicht zu übersehen sind:
 
@@ -154,6 +155,7 @@ Einschalten erzeugt alle Schlüssel, schreibt die Fingerabdrücke der Bankbuchun
 - **SMS-Erinnerungen** lesen nur noch **Versandaufträge** (`sms_jobs`): Termin-ID und Rufnummer im Klartext, angelegt und aktualisiert beim Speichern von Termin oder Patient, gelöscht nach dem Versuch oder wenn die Einwilligung entfällt. Der Text ist neutral (Datum und Uhrzeit). Die Rufnummer ist deshalb in der Klassifikation als eigene Klasse **Versand** geführt.
 - **Öffentliche Fragebögen** brauchen nur Strukturdaten des Patienten. Kommt eine Antwort bei gesperrter Praxis an, liegt sie mit dem öffentlichen Inbox-Schlüssel verschlüsselt in `inbox` und wird beim nächsten Entsperren in Akte und Verlauf übernommen. Der Server kann sie bis dahin selbst nicht lesen.
 - Google-Kalender, Texterkennung, Rechnungs-PDFs und Mailversand laufen nur in Anfragen eines angemeldeten Benutzers.
+- **Download-Links für Rechnungen** brauchen den Praxisschlüssel nicht. Die Datei ist mit einem Schlüssel aus dem Link verschlüsselt (Abschnitt 7).
 
 ### Grenzen des aktuellen Stands
 
@@ -188,15 +190,27 @@ Umgesetzt in Phase 3 (Registry-Migration 2, Praxis-Migration 3).
 
 ## 7. Rechnungsversand
 
-1. Der Server erzeugt das Rechnungs-PDF und verschlüsselt es mit **AES-256 nach Revision 6** (PDF 2.0). PDFKit selbst bietet AES-256 nur in Revision 5 (`pdfVersion: '1.7ext3'`). Dort wird das Kennwort mit einem einzigen SHA-256-Durchlauf geprüft und lässt sich sehr schnell durchprobieren. Revision 5 kommt daher nicht infrage. Die Verschlüsselung erfolgt in einem zweiten Schritt mit einem Werkzeug, das Revision 6 beherrscht, etwa `qpdf --encrypt … 256`. Die Auswahl wird in Phase 5 getroffen.
-2. Das Öffnungskennwort erzeugt die Anwendung **zufällig**, etwa sechs Wörter aus einer Wortliste mit 7.776 Einträgen (rund 77 Bit). PDF-Kennwörter lassen sich offline durchprobieren, ein selbst gewähltes Kennwort ist daher zu schwach.
-3. Das Kennwort erhält der Patient **über einen anderen Kanal** (persönlich, telefonisch, SMS). Es erscheint nie in der Mail. Optional speichert die Anwendung ein Kennwort je Patient verschlüsselt in der Akte, damit Folgerechnungen dasselbe Kennwort verwenden.
-4. Zustellung wahlweise
-   - **als Anhang** über das SMTP-Konto der Praxis oder
-   - **als Download-Link**: zufälliges Token mit 256 Bit, in der Registry nur als Hash gespeichert (wie heute bei den Fragebogen-Links), gültig 24 Stunden, danach wird die Datei gelöscht. Optional mit Begrenzung der Abrufe.
-5. Absendername, Betreff und Dateiname sind **neutral**. Schon „Rechnung Psychotherapie“ verrät ein Behandlungsverhältnis.
+**Umgesetzt (Phase 5).** Der Versanddialog bietet zwei Zustellarten und optional einen Kennwortschutz. Die Kombinationen sind frei wählbar.
 
-Für Steuerberatung und Aufbewahrung gibt es einen Export im Klartext, der nur mit entsperrtem Praxisschlüssel und passender Rolle möglich ist und protokolliert wird.
+**PDF-Verschlüsselung.** Geschützte PDFs verwenden **AES-256 nach Revision 6** (ISO 32000-2), siehe [`crypto/pdf.js`](crypto/pdf.js). PDFKit kann nur Revision 5. Dort prüft ein einziger SHA-256-Durchlauf das Kennwort, und es lässt sich sehr schnell durchprobieren. Die Objekte selbst werden in Revision 5 und 6 gleich verschlüsselt: AESV3 mit einem zufälligen Dateischlüssel. Deshalb lässt die Anwendung PDFKit den Inhalt verschlüsseln und ersetzt vor dem Schreiben nur die Kennworteinträge `U`, `UE`, `O` und `OE`. Die neuen Werte berechnet sie mit dem Hash-Algorithmus 2.B (64 und mehr Runden mit AES und SHA-256/384/512) und setzt `R 6`. Ein externes Werkzeug wie `qpdf` ist nicht nötig. Geprüft wird mit pdf.js in den Tests und unabhängig davon mit pypdf. Erlaubt sind Drucken, Kopieren und Barrierefreiheit, nicht aber Ändern. Das Besitzerkennwort ist zufällig und wird nicht gespeichert.
+
+**Kennwort.** Es gibt ein Kennwort je Patientenakte (`patient_secrets`, Klasse sensibel). Die Anwendung erzeugt es beim ersten geschützten Versand zufällig: 16 Zeichen aus 32 gut unterscheidbaren Kleinbuchstaben und Ziffern, also 80 Bit, in Vierergruppen (`k7mq-…`). Statt einer Wortliste, wie zunächst geplant, genügt dieser Zeichensatz ohne zusätzliche Datei und lässt sich auch am Telefon buchstabieren. Das Kennwort steht nie in der Mail. Nach dem Versand zeigt der Dialog es mit „Kopieren“ und „Zettel drucken“ an; in der Patientenakte lässt es sich jederzeit anzeigen oder erneuern. Folgerechnungen verwenden dasselbe Kennwort.
+
+**Download-Link.**
+
+- Der Link `/rechnung#<token>` enthält ein zufälliges Token mit 256 Bit **im Fragment**. Das Fragment taucht weder in Server-Logs noch im Referer auf. Die Seite schickt es nur als Header `X-Download-Code`.
+- Gespeichert wird nur `SHA-256(token)`: in der Registry (`download_tokens`, um die Praxis zu finden) und in der Praxisdatenbank (`downloads`).
+- Die Datei in `downloads.pdf` ist mit einem Schlüssel verschlüsselt, der per HKDF aus dem Token, der Praxis und der Link-ID abgeleitet wird. Sie liegt im üblichen Feldformat mit Schlüssel-ID 0. So lässt sich der Link **auch bei gesperrter Praxis** abrufen, und wer nur die Datenbank hat, kann die Datei nicht lesen, egal ob die Praxisverschlüsselung eingeschaltet ist.
+- Der Link gilt 24 Stunden und für höchstens 5 Abrufe. Gezählt wird atomar beim Abruf (`UPDATE … RETURNING`). Die Info-Anfrage (GET) verbraucht keinen Abruf, sodass Vorschaudienste von Mailprogrammen das Kontingent nicht aufbrauchen.
+- Ein Hintergrundjob löscht abgelaufene Dateien und Tokens alle 10 Minuten. Scheitert der SMTP-Versand, wird der Link sofort ungültig.
+- Jeder Abruf steht ohne Benutzer im Zugriffsprotokoll.
+- Ohne `PUBLIC_URL` gibt es Download-Links nur im lokalen Testversand.
+
+**Archiv.** Der Mail-Ausgang speichert die **ungeschützte** Fassung, weil sie ohnehin in der Praxisdatenbank liegt und dort der Feldverschlüsselung unterliegt. Er vermerkt außerdem Zustellart und Schutz. Den Link-Token enthält das Archiv nicht.
+
+**Neutralität.** Absendername, Betreff und Dateiname bleiben neutral (Rechnungsnummer), denn schon „Rechnung Psychotherapie“ verrät ein Behandlungsverhältnis.
+
+**Export.** `GET /api/invoices/export.csv?year=JJJJ` liefert die ausgestellten Rechnungen im Klartext für Steuerberatung und Aufbewahrung, als CSV mit Semikolon, UTF-8 mit BOM und Schutz vor Formeln. Der Export setzt eine entsperrte Praxis und die Berechtigung „billing“ voraus und wird protokolliert.
 
 ## 8. Schemamigrationen
 
@@ -220,7 +234,7 @@ Für Steuerberatung und Aufbewahrung gibt es einen Export im Klartext, der nur m
 | 2 | `records` in relationale Tabellen aufteilen, Revisionen, SQL der Fachmodule in die Speicherschicht, Klassifikation aller Spalten mit Test | erledigt |
 | 3 | Mehrere Benutzer in der Registry, Rollen mit serverseitiger Prüfung jeder Route, Zugriffsprotokoll, Zwei-Faktor-Anmeldung, Passwortwechsel, Notfallbefehle | erledigt |
 | 4 | Feldverschlüsselung mit `none`/`aead`, Schlüsselhierarchie, Entsperren beim Login, Wiederherstellungsschlüssel, Wechsel des Modus, Suchindex für Bankbuchungen, Versandaufträge, Eingang für öffentliche Fragebögen | erledigt |
-| 5 | Verschlüsselte Rechnungs-PDFs und Download-Link | offen |
+| 5 | Rechnungs-PDFs mit AES-256 (Revision 6), Kennwort je Patient, Download-Link mit eigenem Schlüssel aus dem Token, CSV-Export | erledigt |
 | 6 | Betriebsprofile `local`/`lan`/`saas`, Demo nur ausdrücklich, Bindung an `127.0.0.1` für `local` | offen |
 | später | Entschlüsselung im Client für SaaS (Abschnitt 10), falls SaaS angeboten wird | zurückgestellt |
 

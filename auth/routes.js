@@ -37,6 +37,8 @@ const rules=[
   ['GET',/^\/invoice-settings(?:\/[^/]+)?$/,'billing'],
   ['POST',/^\/invoice-settings$/,'settings'],
   ['*',/^\/invoices\/[^/]+\/(?:pdf|email|issue|cancel|credit)$/,'billing'],
+  ['GET',/^\/invoices\/export\.csv$/,'billing'],
+  ['*',/^\/patients\/[^/]+\/pdf-password$/,'billing'],
   ['*',/^\/mail\//,'billing'],
   ['GET',/^\/google\/busy$/,'patients'],
   ['*',/^\/google(?:\/(?:connect|callback))?$/,'settings'],

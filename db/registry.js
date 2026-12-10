@@ -93,6 +93,13 @@ export function openRegistry(dataDir){
       tenant(id,now=Date.now()){
         return db.prepare('SELECT tenant FROM questionnaire_tokens WHERE id=? AND expires>?').get(id,now)?.tenant;
       }
+    },
+    downloadTokens:{
+      create:(id,tenant,expires)=>db.prepare('INSERT INTO download_tokens (id,tenant,expires) VALUES (?,?,?)').run(id,tenant,expires),
+      tenant:(id,now=Date.now())=>db.prepare('SELECT tenant FROM download_tokens WHERE id=? AND expires>?').get(id,now)?.tenant,
+      // Praxen mit abgelaufenen Links; deren Dateien werden dort gelöscht.
+      expiredTenants:(now=Date.now())=>db.prepare('SELECT DISTINCT tenant FROM download_tokens WHERE expires<=?').all(now).map(row=>row.tenant),
+      prune:(now=Date.now())=>db.prepare('DELETE FROM download_tokens WHERE expires<=?').run(now)
     }
   };
 }

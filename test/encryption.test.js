@@ -4,6 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readdirSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
 import {startServer, createPractice, client, tempDir, cleanup} from './helpers.js';
 import {seal, open, isSealed, context, inboxKeyPair, inboxPrivateKey, sealForInbox} from '../crypto/envelope.js';
 import {newKey, newRecoveryKey, parseRecoveryKey, wrap, unwrap, UnwrapError} from '../crypto/keys.js';
@@ -40,9 +41,9 @@ test('Feldformat: Kontext, Typen, Manipulation und Inbox', () => {
   assert.throws(() => unwrap(key, wrapped, 'anderer kontext'), UnwrapError);
 });
 
+const tenantFile = dataDir => join(dataDir, readdirSync(dataDir).find(name => name.endsWith('.sqlite') && name !== 'accounts.sqlite'));
 function rawPatients(dataDir){
-  const file = readdirSync(dataDir).find(name => name.endsWith('.sqlite') && name !== 'accounts.sqlite');
-  const db = new DatabaseSync(join(dataDir, file), {readOnly: true});
+  const db = new DatabaseSync(tenantFile(dataDir), {readOnly: true});
   try { return db.prepare('SELECT name, typeof(name) AS type FROM patients').all(); } finally { db.close(); }
 }
 
@@ -80,6 +81,19 @@ test('Verschlüsselung einschalten, sperren, entsperren, wiederherstellen und au
     assert.equal(office.status, 201);
     assert.ok((await api.get('/api/encryption')).data.users.find(user => user.id === office.data.id).hasKey);
 
+    // Rechnung per Download-Link: funktioniert auch bei gesperrter Praxis.
+    await api.post('/api/invoice-settings', {name: 'Lisa Wagner', practiceName: 'Praxis am Park', greeting: '', iban: '', email: 'praxis@example.org', therapistAddress: '', practiceAddress: ''});
+    const billed = (await api.post('/api/records/patients', {name: 'Erika Muster', email: 'erika@example.org', emailConsent: true})).data;
+    const visit = (await api.post('/api/records/findings', {patient: billed.id, kind: 'session', date: '2026-01-02', time: '09:00', duration: 45, therapy: 'physio', notes: 'Rücken'})).data;
+    const draft = (await api.post('/api/records/invoices', {patient: billed.id, title: 'Therapie', date: '2026-01-03', status: 'Entwurf', sessionIds: [visit.id]})).data;
+    assert.equal((await api.post('/api/invoices/' + draft.id + '/issue')).status, 200);
+    const linked = await api.post('/api/invoices/' + draft.id + '/email', {id: randomUUID(), recipient: 'erika@example.org', subject: 'Rechnung', body: 'Guten Tag', mode: 'test', delivery: 'link', protect: true});
+    assert.equal(linked.status, 200, JSON.stringify(linked.data));
+    const downloadCode = {'X-Download-Code': new URL(linked.data.downloadUrl).hash.slice(1)};
+    const rawSecret = new DatabaseSync(tenantFile(dataDir), {readOnly: true});
+    assert.equal(rawSecret.prepare('SELECT typeof(pdf_password) AS type FROM patient_secrets').get().type, 'blob');
+    rawSecret.close();
+
     // Neustart: Sitzung gilt weiter, die Praxis ist aber gesperrt.
     const cookie = api.cookie();
     await server.stop();
@@ -100,11 +114,14 @@ test('Verschlüsselung einschalten, sperren, entsperren, wiederherstellen und au
     const submitted = await anonymous.post('/api/public-questionnaire', {version: form.data.version, answers: profile, signature: [[{x: 0.1, y: 0.1}, {x: 0.5, y: 0.4}]]}, headers);
     assert.equal(submitted.status, 201, JSON.stringify(submitted.data));
     assert.equal((await api.get('/api/encryption')).data.inbox, 1);
+    const download = await anonymous.post('/api/public-download', {}, downloadCode);
+    assert.equal(download.status, 200);
+    assert.equal(Buffer.from(download.data).subarray(0, 5).toString(), '%PDF-');
 
     assert.equal((await api.post('/api/unlock', {password: 'falsch-falsch-falsch'})).status, 403);
     assert.equal((await api.post('/api/unlock', {password})).status, 200);
     const data = (await api.get('/api/data')).data;
-    assert.equal(data.patients[0].name, 'Anna Neu');
+    assert.equal(data.patients.find(entry => entry.id === patient.id).name, 'Anna Neu');
     assert.equal((await api.get('/api/encryption')).data.inbox, 0);
     assert.equal((await api.get('/api/patients/' + patient.id + '/questionnaires')).data[0].source, 'patient');
 
@@ -126,13 +143,13 @@ test('Verschlüsselung einschalten, sperren, entsperren, wiederherstellen und au
     assert.equal(noKey.data.recoveryNeeded, true);
     assert.equal((await api.post('/api/unlock', {password: 'eigenes-passwort-12345', recoveryKey: 'AAAA-' + recoveryKey.slice(5)})).status, 400);
     assert.equal((await api.post('/api/unlock', {password: 'eigenes-passwort-12345', recoveryKey})).status, 200);
-    assert.equal((await api.get('/api/data')).data.patients[0].name, 'Anna Neu');
+    assert.equal((await api.get('/api/data')).data.patients.find(entry => entry.id === patient.id).name, 'Anna Neu');
 
     // Ausschalten schreibt alles wieder in Klartext.
     const disabled = await api.post('/api/encryption', {mode: 'none', password: 'eigenes-passwort-12345'});
     assert.equal(disabled.status, 200, JSON.stringify(disabled.data));
     assert.equal((await waitForSwitch(api)).mode, 'none');
-    assert.deepEqual(rawPatients(dataDir).map(row => row.type), ['text']);
+    assert.deepEqual(rawPatients(dataDir).map(row => row.type), ['text', 'text']);
     assert.equal((await api.get('/api/data')).data.findings.find(item => item.kind === 'session').notes, 'Knie schmerzt');
   } finally {
     await server.stop();

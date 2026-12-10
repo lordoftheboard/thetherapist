@@ -79,3 +79,8 @@ export const recoveryKek=(recoveryKey,tenant)=>Buffer.from(hkdfSync('sha256',rec
 export const searchToken=(indexKey,value)=>createHmac('sha256',indexKey).update(String(value)).digest('hex');
 
 export const sameKey=(a,b)=>a.length===b.length&&timingSafeEqual(a,b);
+
+// Schlüssel einer Datei hinter einem Download-Link, abgeleitet aus dem Token.
+// Gespeichert wird nur der SHA-256 des Tokens; Hash und Schlüssel sind
+// voneinander unabhängig.
+export const downloadKey=(token,tenant,id)=>Buffer.from(hkdfSync('sha256',Buffer.from(token,'utf8'),Buffer.alloc(0),'praxisraum/v1/download/'+tenant+'/'+id,keyLength));

@@ -5,7 +5,7 @@ import {openRegistry} from '../db/registry.js';
 import {tenantColumns, registryColumns} from '../db/schema.js';
 import {tempDir, cleanup} from './helpers.js';
 
-const classes = new Set(['structure', 'general', 'sensitive', 'dispatch']);
+const classes = new Set(['structure', 'general', 'sensitive', 'dispatch', 'token']);
 
 function actualColumns(db){
   const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(row => row.name);

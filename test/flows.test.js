@@ -166,6 +166,100 @@ test('Rechnung per Mail in den Testausgang senden', async () => {
   assert.equal((await api.get('/api/mail/sent/' + message.id + '/pdf')).status, 200);
 });
 
+// Öffnet ein PDF mit pdf.js, wie es ein Browser täte.
+async function pdfText(bytes, password){
+  const {getDocument} = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = getDocument({data: new Uint8Array(bytes), password, verbosity: 0});
+  try {
+    const page = await (await task.promise).getPage(1);
+    return (await page.getTextContent()).items.map(item => item.str).join(' ');
+  } finally { await task.destroy(); }
+}
+
+async function mailablePatient(api){
+  await api.post('/api/invoice-settings', {name: 'Lisa Wagner', practiceName: 'Praxis am Park', greeting: '', iban: '',
+    email: 'praxis@example.org', therapistAddress: '', practiceAddress: ''});
+  const billed = await billedPatient(api, {email: 'erika@example.org', emailConsent: true});
+  assert.equal((await api.post('/api/invoices/' + billed.draft.id + '/issue')).status, 200);
+  return billed;
+}
+
+test('Geschützte Rechnung als Anhang und als Download-Link', async () => {
+  const api = await demo();
+  const {patient, draft} = await mailablePatient(api);
+  const info = (await api.get('/api/invoices/' + draft.id + '/email')).data;
+  assert.equal(info.linkAvailable, true);
+  assert.equal(info.hasPassword, false);
+  assert.equal(info.linkBase, undefined);
+
+  const attachment = {id: randomUUID(), recipient: 'erika@example.org', subject: 'Ihre Rechnung', body: 'Guten Tag', mode: info.mode, protect: true};
+  const sent = await api.post('/api/invoices/' + draft.id + '/email', attachment);
+  assert.equal(sent.status, 200, JSON.stringify(sent.data));
+  assert.match(sent.data.password, /^[a-km-z2-9]{4}(?:-[a-km-z2-9]{4}){3}$/);
+  assert.equal(sent.data.passwordCreated, true);
+  assert.equal(sent.data.protected, 1);
+  assert.equal(sent.data.delivery, 'attachment');
+  const password = sent.data.password;
+  // Das Archiv enthält die ungeschützte Fassung.
+  assert.match(await pdfText((await api.get('/api/mail/sent/' + attachment.id + '/pdf')).data), /Rechnung/);
+  assert.deepEqual((await api.get('/api/patients/' + patient.id + '/pdf-password')).data, {password});
+
+  const link = {...attachment, id: randomUUID(), delivery: 'link'};
+  const linked = await api.post('/api/invoices/' + draft.id + '/email', link);
+  assert.equal(linked.status, 200, JSON.stringify(linked.data));
+  assert.equal(linked.data.password, password);
+  assert.equal(linked.data.passwordCreated, false);
+  assert.equal(linked.data.delivery, 'link');
+  const url = new URL(linked.data.downloadUrl);
+  assert.equal(url.pathname, '/rechnung');
+  const token = url.hash.slice(1);
+  assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+  // Der Token landet nicht im Archiv.
+  assert.ok(!(await api.get('/api/mail/sent/' + link.id)).data.body.includes(token));
+
+  const anonymous = client(server.base);
+  const code = {'X-Download-Code': token};
+  const meta = await anonymous.get('/api/public-download', code);
+  assert.equal(meta.status, 200, JSON.stringify(meta.data));
+  assert.equal(meta.data.remaining, 5);
+  assert.equal(meta.data.protected, true);
+  assert.equal(meta.data.invoice, undefined);
+  const file = await anonymous.post('/api/public-download', {}, code);
+  assert.equal(file.status, 200);
+  assert.equal(file.headers.get('content-type'), 'application/pdf');
+  const bytes = Buffer.from(file.data);
+  assert.match(bytes.toString('latin1'), /\/Filter \/Standard[^]*?\/R 6/);
+  await assert.rejects(pdfText(bytes, 'falsch'), {name: 'PasswordException'});
+  assert.match(await pdfText(bytes, password), /Rechnung/);
+  for (let i = 0; i < 4; i++) assert.equal((await anonymous.post('/api/public-download', {}, code)).status, 200);
+  assert.equal((await anonymous.post('/api/public-download', {}, code)).status, 410);
+  assert.equal((await anonymous.get('/api/public-download', code)).status, 410);
+  const wrong = {'X-Download-Code': token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A')};
+  assert.equal((await anonymous.post('/api/public-download', {}, wrong)).status, 410);
+  assert.equal((await anonymous.post('/api/public-download')).status, 410);
+
+  const renewed = await api.post('/api/patients/' + patient.id + '/pdf-password', {renew: true});
+  assert.equal(renewed.data.created, true);
+  assert.notEqual(renewed.data.password, password);
+  const outbox = (await api.get('/api/mail/sent')).data;
+  assert.deepEqual(outbox.map(message => [message.delivery, message.protected]).sort(), [['attachment', 1], ['link', 1]]);
+});
+
+test('Rechnungsliste als CSV exportieren', async () => {
+  const api = await demo();
+  const {draft} = await billedPatient(api, {name: '=Formel Patientin'});
+  const issued = (await api.post('/api/invoices/' + draft.id + '/issue')).data;
+  const response = await api.get('/api/invoices/export.csv?year=' + issued.date.slice(0, 4));
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /text\/csv/);
+  const lines = Buffer.from(response.data).toString('utf8').replace(/^\ufeff/, '').trim().split('\r\n');
+  assert.equal(lines[0], 'Rechnungsnummer;Rechnungsdatum;Patient;Titel;Betrag (EUR);Status;Bezug;Storniert am');
+  const row = lines.find(line => line.startsWith(issued.number + ';'));
+  assert.ok(row, lines.join('\n'));
+  assert.match(row, /;'=Formel Patientin;Therapie;80,00;Offen;;$/);
+  assert.ok(!lines.some(line => line.includes('Entwurf')));
+});
+
 test('Tarife anlegen und Konflikte erkennen', async () => {
   const api = await demo();
   const rate = await api.post('/api/billing/rates', {therapy: 'physio', duration: 30, starts: '2025-01-01', amount: 55});

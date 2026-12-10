@@ -5,6 +5,7 @@ import sharp from 'sharp';
 import {normalizeIban,validIban} from './banking.js';
 import {invoicePositions} from './tariff-types.js';
 import {invoiceDocuments} from './db/billing.js';
+import {protectedPdfOptions,upgradeToR6} from './crypto/pdf.js';
 
 const settingsKey='invoice-presentation';
 const formatDate=date=>date?.split('-').reverse().join('.')||'';
@@ -75,7 +76,8 @@ async function prepareSettingsImage(value,label,maxMb,width,height){
   }catch{throw Error(label+' konnte nicht als Bild gelesen werden.');}
 }
 
-export function createInvoicePdf(db,invoice,account,{get,setting}){
+// Mit password entsteht ein mit AES-256 (Revision 6) geschütztes PDF.
+export function createInvoicePdf(db,invoice,account,{get,setting},{password}={}){
   const presentation=invoiceDocuments.get(db,invoice.id)||{
     patient:get(db,'patients',invoice.patient),practice:account.name,settings:invoicePresentation(db,account,setting)
   };
@@ -83,7 +85,9 @@ export function createInvoicePdf(db,invoice,account,{get,setting}){
   if(isDraftInvoice(invoice))presentation.settings={...presentation.settings,signature:null};
   const filename=(isDraftInvoice(invoice)?'Rechnungsentwurf':invoice.number).replace(/[^a-zA-Z0-9_-]/g,'-')+'.pdf';
   return new Promise((resolve,reject)=>{
-    const doc=new PDFDocument({size:'A4',margin:48,info:{Title:invoiceTitle(invoice)}});
+    const protection=password?protectedPdfOptions(password):{};
+    const doc=new PDFDocument({size:'A4',margin:48,info:{Title:invoiceTitle(invoice)},...protection});
+    if(password)upgradeToR6(doc,protection);
     const chunks=[];
     doc.on('data',chunk=>chunks.push(chunk));
     doc.once('error',reject);

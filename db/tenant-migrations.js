@@ -369,5 +369,38 @@ export const tenantMigrations=[
         if(valid.test(row.phone||''))insert.run(row.id,row.phone);
       }
     }
+  },
+  {
+    version:5,
+    name:'Geschützter Rechnungsversand',
+    up(db){
+      db.exec(`
+        -- Öffnungskennwort für Rechnungs-PDFs je Patient, damit Folgerechnungen
+        -- dasselbe Kennwort verwenden.
+        CREATE TABLE patient_secrets (
+          patient TEXT PRIMARY KEY REFERENCES patients(id) ON DELETE CASCADE,
+          pdf_password
+        );
+        -- Rechnungen zum Herunterladen. id ist der SHA-256 des Tokens, pdf ist
+        -- mit einem aus dem Token abgeleiteten Schlüssel verschlüsselt. Ohne den
+        -- Link ist die Datei daher auch für den Server nicht lesbar.
+        CREATE TABLE downloads (
+          id TEXT PRIMARY KEY,
+          invoice TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+          mail TEXT,
+          filename TEXT NOT NULL,
+          pdf BLOB NOT NULL,
+          protected INTEGER NOT NULL,
+          created INTEGER NOT NULL,
+          expires INTEGER NOT NULL,
+          max_downloads INTEGER NOT NULL,
+          downloads INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX downloads_expires ON downloads(expires);
+        -- Versandart einer Rechnungsmail: Anhang oder Link, mit oder ohne Kennwort.
+        ALTER TABLE sent_mail ADD COLUMN delivery TEXT;
+        ALTER TABLE sent_mail ADD COLUMN protected INTEGER;
+      `);
+    }
   }
 ];
