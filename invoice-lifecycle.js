@@ -3,11 +3,6 @@ import {isDraftInvoice,isIssuedInvoice,invoicedSessionIds,isDocumentedSession} f
 import {priceSessions,TariffError} from './tariffs.js';
 import {invoicePresentation} from './invoice-pdf.js';
 
-export const invoiceLifecycleSchema=`
-  CREATE TABLE IF NOT EXISTS invoice_sequences (year TEXT PRIMARY KEY, last INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS invoice_documents (id TEXT PRIMARY KEY, presentation TEXT NOT NULL);
-`;
-
 function nextNumber(db,date){
   const year=date.slice(0,4);
   const {last}=db.prepare(`INSERT INTO invoice_sequences (year,last)

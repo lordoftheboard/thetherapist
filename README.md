@@ -14,6 +14,20 @@ npm start
 
 Die Anwendung läuft auf http://localhost:3000. Für die React-Entwicklung kann parallel `npm run dev` gestartet werden. Vite leitet die API-Zugriffe an Port 3000 weiter.
 
+## Tests
+
+```sh
+npm test
+```
+
+Die Tests starten den Server mit einem temporären Datenverzeichnis und prüfen API und Datenbankmigrationen.
+
+## Datenbank und Migrationen
+
+Registry und Praxisdatenbanken tragen ihre Schemaversion in `PRAGMA user_version`. Beim Öffnen führt der Server fehlende Migrationen aus `db/registry-migrations.js` und `db/tenant-migrations.js` aus, jeweils in einer eigenen Transaktion. Eine Datenbank mit neuerer Schemaversion als bekannt öffnet der Server nicht. Bestehende Installationen werden beim ersten Start automatisch übernommen. Vor einem Update ein Backup von `DATA_DIR` anlegen.
+
+Neue Schemaänderungen kommen immer als zusätzliche Migration ans Ende der Liste. Veröffentlichte Migrationen werden nicht verändert. Zielarchitektur und Umsetzungsplan stehen in [ARCHITEKTUR.md](ARCHITEKTUR.md).
+
 ## Mandanten
 
 Jede registrierte Praxis erhält eine eigene SQLite-Datei unter `DATA_DIR` (Standard `./data`). Darin liegen Patienten, Fotos, Befunde, Rechnungen, Termine und Integrationseinstellungen. Eine zentrale SQLite-Datei speichert Praxiszuordnungen, Anmeldedaten und Sitzungen. Die API ermittelt die Praxis ausschließlich über die serverseitig geprüfte Sitzung. Die Praxiskennung wird nur bei der Anmeldung ausgewertet. Jede Demo-Sitzung bekommt eine eigene befüllte Datenbank.

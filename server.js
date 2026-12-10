@@ -1,15 +1,16 @@
 import {cleanEmail,validEmail} from './mail-policy.js';
-import {fakeMailSchema,registerFakeMail} from './fake-mail.js';
+import {registerFakeMail} from './fake-mail.js';
 import {registerBillingSchedule} from './billing-schedule.js';
-import {invoiceLifecycleSchema,registerInvoiceLifecycle,snapshotLegacyInvoices} from './invoice-lifecycle.js';
+import {registerInvoiceLifecycle,snapshotLegacyInvoices} from './invoice-lifecycle.js';
 import {invoicePresentation,registerInvoicePdf} from './invoice-pdf.js';
-import {tariffSchema,seedRates,registerTariffs,priceSessions,TariffError} from './tariffs.js';
+import {registerTariffs,priceSessions,TariffError} from './tariffs.js';
 import {therapyTypes,defaultTherapyType,positionModes} from './tariff-types.js';
 import {isDraftInvoice,invoicedSessionIds,draftSessionIds,isDocumentedSession,sessionDurations,defaultSessionDuration,sessionStart} from './invoice-units.js';
-import {bankingSchema,migrateBankAssignments,normalizeIban,validIban,registerBanking} from './banking.js';
-import {questionnaireSchema, migrateLegacyQuestionnaires, registerPublicQuestionnaires, registerPrivateQuestionnaires} from './questionnaires.js';
+import {normalizeIban,validIban,registerBanking} from './banking.js';
+import {registerPublicQuestionnaires, registerPrivateQuestionnaires} from './questionnaires.js';
+import {openRegistry} from './db/registry.js';
+import {tenantPool,records as recordStore,settings,patientPhotos,sessionPhotos,anamnesisScans,shipments} from './db/tenant.js';
 import express from 'express';
-import {DatabaseSync} from 'node:sqlite';
 import {randomUUID, randomBytes, scryptSync, timingSafeEqual, createHash} from 'node:crypto';
 import {mkdirSync, existsSync} from 'node:fs';
 import {resolve, join} from 'node:path';
@@ -21,49 +22,17 @@ const publicUrl = process.env.PUBLIC_URL;
 const base = resolve(process.env.DATA_DIR || 'data');
 mkdirSync(base,{recursive:true,mode:0o700});
 process.umask(0o077);
-const registry = new DatabaseSync(join(base,'accounts.sqlite'));
-registry.exec(`CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, slug TEXT UNIQUE, name TEXT, user TEXT, salt TEXT, hash TEXT);
-CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, tenant TEXT, expires INTEGER);`);
-const pools = new Map();
+const registry = openRegistry(base);
+const database = tenantPool(base);
 const sections = ['patients','appointments','findings','invoices'];
 const berlin = (date=new Date()) => new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(date);
 const dateAt = offset => berlin(new Date(Date.now()+offset*86400000));
-function database(id) {
-  if (!pools.has(id)) {
-    const db = new DatabaseSync(join(base,id+'.sqlite'));
-    db.exec(`PRAGMA journal_mode=WAL;
-    PRAGMA foreign_keys=ON;
-    CREATE TABLE IF NOT EXISTS records (type TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY (type,id));
-    CREATE TABLE IF NOT EXISTS photos (patient TEXT PRIMARY KEY, mime TEXT, bytes BLOB);
-    CREATE TABLE IF NOT EXISTS session_photos (id TEXT PRIMARY KEY, type TEXT NOT NULL, entry TEXT NOT NULL, mime TEXT NOT NULL, bytes BLOB NOT NULL);
-    CREATE INDEX IF NOT EXISTS session_photos_entry ON session_photos(type,entry);
-    CREATE TABLE IF NOT EXISTS anamnesis_scans (photo TEXT PRIMARY KEY REFERENCES session_photos(id) ON DELETE CASCADE, status TEXT NOT NULL, text TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
-    CREATE TABLE IF NOT EXISTS shipments (appointment TEXT PRIMARY KEY, status TEXT);
-    ${questionnaireSchema}
-    ${bankingSchema}
-    ${tariffSchema}
-    ${invoiceLifecycleSchema}
-    ${fakeMailSchema}
-    `);
-    db.exec(`UPDATE records SET body=json_remove(body,'$.appointmentId')
-      WHERE type='findings' AND json_extract(body,'$.kind')='session' AND json_type(body,'$.appointmentId') IS NOT NULL`);
-    db.exec(`UPDATE records
-      SET body=json_remove(CASE WHEN json_extract(body,'$.status')='Abgesagt'
-        THEN json_set(body,'$.cancelled',json('true')) ELSE body END,'$.status')
-      WHERE type='appointments' AND json_type(body,'$.status') IS NOT NULL`);
-    migrateBankAssignments(db);
-    seedRates(db);
-    migrateLegacyQuestionnaires(db);
-    pools.set(id,db);
-  }
-  return pools.get(id);
-}
-const records = (db,type) => db.prepare('SELECT body FROM records WHERE type=?').all(type).map(row=>JSON.parse(row.body));
-const get = (db,type,id) => JSON.parse(db.prepare('SELECT body FROM records WHERE type=? AND id=?').get(type,id)?.body || 'null');
-const save = (db,type,data) => db.prepare('INSERT OR REPLACE INTO records VALUES (?,?,?)').run(type,data.id,JSON.stringify(data));
-const setting = (db,key) => db.prepare('SELECT value FROM settings WHERE key=?').get(key)?.value;
-const set = (db,key,value) => db.prepare('INSERT OR REPLACE INTO settings VALUES (?,?)').run(key,value);
+// Kurzformen für die Fachmodule, die diese Funktionen als Abhängigkeiten erhalten.
+const records = recordStore.all;
+const get = recordStore.get;
+const save = recordStore.save;
+const setting = settings.get;
+const set = settings.set;
 const digest = value => createHash('sha256').update(value).digest('hex');
 function seed(db) {
   const names = ['Anna Weber','Thomas Müller','Julia Hoffmann','Michael Braun','Laura Klein','Sophie Wagner','Daniel Fischer','Nina Becker'];
@@ -102,7 +71,7 @@ if(process.argv[2]==='create') {
   if(!/^[a-z0-9-]{2,40}$/.test(slug||'') || slug.startsWith('demo-') || !name || !user || !password || password.length<12) throw Error('Praxiskennung, Praxisname, Benutzername und PRACTICE_PASSWORD (mindestens 12 Zeichen) erforderlich.');
   const id=randomUUID(), salt=randomBytes(16).toString('hex');
   database(id);
-  registry.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?)').run(id,slug,name,user,salt,scryptSync(password,salt,64).toString('hex'));
+  registry.accounts.create({id,slug,name,user,salt,hash:scryptSync(password,salt,64).toString('hex')});
   console.log('Praxis angelegt.');
   process.exit();
 }
@@ -127,7 +96,7 @@ const demoCookieOptions=cookieOptions.secure
   : {...cookieOptions,sameSite:'lax'};
 function session(res,id,isDemo=false) {
   const token=randomBytes(32).toString('hex');
-  registry.prepare('INSERT INTO sessions VALUES (?,?,?)').run(digest(token),id,Date.now()+86400000*7);
+  registry.sessions.create(digest(token),id,Date.now()+86400000*7);
   res.cookie(isDemo?'praxis_demo':'praxis_session',token,{...(isDemo?demoCookieOptions:{...cookieOptions,sameSite:'lax'}),maxAge:86400000*7});
 }
 app.use('/api',(req,res,next)=>{
@@ -135,7 +104,7 @@ app.use('/api',(req,res,next)=>{
   for(const [,name,token] of candidates.sort((a,b)=>a[1]==='praxis_session'&&b[1]==='praxis_demo'?-1:a[1]===b[1]?0:1)){
     if(name==='praxis_demo' && !demo) continue;
     const hashed=digest(token);
-    const account=registry.prepare('SELECT accounts.* FROM sessions JOIN accounts ON accounts.id=sessions.tenant WHERE token=? AND expires>?').get(hashed,Date.now());
+    const account=registry.sessions.account(hashed);
     if(account && (account.hash || demo) && (name!=='praxis_demo'||!account.hash)){
       req.token=hashed;
       req.account=account;
@@ -151,10 +120,10 @@ app.post('/api/login',(req,res)=>{
   const count=previous?.until>Date.now()?previous.count+1:1;
   attempts.set(key,{count,until:count===1?Date.now()+60000:previous.until});
   if(count>8) return res.status(429).json({error:'Bitte warte eine Minute.'});
-  const account=registry.prepare('SELECT * FROM accounts WHERE slug=? AND user=? AND hash IS NOT NULL').get(String(req.body.slug||''),String(req.body.user||''));
+  const account=registry.accounts.findLogin(String(req.body.slug||''),String(req.body.user||''));
   const hash=scryptSync(String(req.body.password||'').slice(0,512),account?.salt||'temp-salt',64);
   if(!account || !timingSafeEqual(hash,Buffer.from(account.hash,'hex'))) return res.status(401).json({error:'Anmeldedaten ungültig.'});
-  if(req.token) registry.prepare('DELETE FROM sessions WHERE token=?').run(req.token);
+  if(req.token) registry.sessions.delete(req.token);
   res.clearCookie('praxis_demo',demoCookieOptions);
   session(res,account.id);
   res.json({ok:true});
@@ -164,13 +133,13 @@ app.post('/api/demo',(req,res)=>{
   if(req.account) return res.json({ok:true});
   const id=randomUUID();
   seed(database(id));
-  registry.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?)').run(id,'demo-'+id,'Praxis am Park','Lisa Wagner',null,null);
+  registry.accounts.create({id,slug:'demo-'+id,name:'Praxis am Park',user:'Lisa Wagner'});
   session(res,id,true);
   res.json({ok:true});
 });
 app.get('/api/session',(req,res)=>res.json({demoAvailable:demo,account:req.account?{name:req.account.name,user:req.account.user,demo:!req.account.hash}:null}));
 app.post('/api/logout',(req,res)=>{
-  if(req.token) registry.prepare('DELETE FROM sessions WHERE token=?').run(req.token);
+  if(req.token) registry.sessions.delete(req.token);
   res.clearCookie('praxis_session',cookieOptions);
   res.clearCookie('praxis_demo',demoCookieOptions);
   res.json({ok:true});
@@ -202,12 +171,12 @@ try{
 const smsEnabled = Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM);
 app.get('/api/data',(req,res)=>{
   const data=Object.fromEntries(sections.map(type=>[type,records(req.db,type)]));
-  const photos=new Set(req.db.prepare('SELECT patient FROM photos').all().map(row=>row.patient));
-  const smsStatus=new Map(req.db.prepare('SELECT * FROM shipments').all().map(row=>[row.appointment,row.status]));
+  const photos=patientPhotos.patients(req.db);
+  const smsStatus=shipments.statusByAppointment(req.db);
   data.patients=data.patients.map(p=>({...p,photo:photos.has(p.id)}));
   data.appointments=data.appointments.map(a=>({...a,smsStatus:smsStatus.get(a.id)}));
-  data.sessionPhotos=req.db.prepare('SELECT p.id,p.type,p.entry,p.mime,a.label FROM session_photos p LEFT JOIN questionnaire_attachments a ON a.photo=p.id ORDER BY p.rowid DESC').all();
-  data.anamnesisScans=req.db.prepare('SELECT s.photo AS id,p.entry,s.status,s.text FROM anamnesis_scans s JOIN session_photos p ON p.id=s.photo ORDER BY p.rowid').all();
+  data.sessionPhotos=sessionPhotos.list(req.db);
+  data.anamnesisScans=anamnesisScans.list(req.db);
   const presentation=invoicePresentation(req.db,req.account,setting);
   data.settings={therapistName:presentation.name,practiceName:presentation.practiceName,ocrEnabled:!!ocrLanguages,googleEnabled:googleEnabled&&!!req.account.hash,googleConnected:!!setting(req.db,'google'),smsEnabled:smsEnabled&&!!req.account.hash,smsActive:setting(req.db,'sms')==='on'};
   res.json(data);
@@ -344,8 +313,7 @@ app.delete('/api/records/:type/:id',(req,res)=>{
   try{
     const entry=get(req.db,type,id);
     if(!entry){req.db.exec('ROLLBACK');return res.sendStatus(404);}
-    if(type==='patients'&&req.db.prepare(`SELECT 1 FROM records
-      WHERE type IN ('findings','invoices') AND json_extract(body,'$.patient')=? LIMIT 1`).get(id)){
+    if(type==='patients'&&recordStore.patientHasHistory(req.db,id)){
       req.db.exec('ROLLBACK');
       return res.status(409).json({error:'Diese Patientenakte enthält Verlaufseinträge oder Rechnungen und kann nicht gelöscht werden.'});
     }
@@ -364,23 +332,7 @@ app.delete('/api/records/:type/:id',(req,res)=>{
         }
       }
     }
-    req.db.prepare('DELETE FROM records WHERE type=? AND id=?').run(type,id);
-    if(type==='invoices')req.db.prepare('DELETE FROM bank_prepayments WHERE invoice=?').run(id);
-    if(type==='patients'){
-      const appointmentIds=`SELECT id FROM records WHERE type='appointments' AND json_extract(body,'$.patient')=?`;
-      req.db.prepare(`DELETE FROM session_photos WHERE type='appointments' AND entry IN (${appointmentIds})`).run(id);
-      req.db.prepare(`DELETE FROM shipments WHERE appointment IN (${appointmentIds})`).run(id);
-      req.db.prepare(`DELETE FROM records WHERE id IN (${appointmentIds}) AND type='appointments'`).run(id);
-      req.db.prepare('DELETE FROM photos WHERE patient=?').run(id);
-      req.db.prepare('DELETE FROM questionnaire_responses WHERE patient=?').run(id);
-      req.db.prepare('DELETE FROM questionnaire_invitations WHERE patient=?').run(id);
-      if(req.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='anamnesis_templates'").get()){
-        req.db.prepare('DELETE FROM anamnesis_templates WHERE patient=?').run(id);
-      }
-    }
-    if(['appointments','findings'].includes(type)) req.db.prepare('DELETE FROM session_photos WHERE type=? AND entry=?').run(type,id);
-    if(type==='appointments')req.db.prepare('DELETE FROM shipments WHERE appointment=?').run(id);
-    if(type==='findings') req.db.prepare("DELETE FROM questionnaire_responses WHERE json_extract(body,'$.entry')=?").run(id);
+    recordStore.remove(req.db,type,id);
     req.db.exec('COMMIT');
   }catch(error){req.db.exec('ROLLBACK');throw error;}
   res.json({ok:true});
@@ -402,16 +354,16 @@ app.post('/api/photo/:id',(req,res)=>{
   if(!get(req.db,'patients',req.params.id)) return res.sendStatus(404);
   const photo=readPhoto(req,res);
   if(!photo) return;
-  req.db.prepare('INSERT OR REPLACE INTO photos VALUES (?,?,?)').run(req.params.id,photo.mime,photo.bytes);
+  patientPhotos.put(req.db,req.params.id,photo);
   res.json({ok:true});
 });
 app.get('/api/photo/:id',(req,res)=>{
-  const photo=req.db.prepare('SELECT * FROM photos WHERE patient=?').get(req.params.id);
+  const photo=patientPhotos.get(req.db,req.params.id);
   if(!photo) return res.sendStatus(404);
   res.type(photo.mime).send(Buffer.from(photo.bytes));
 });
 app.delete('/api/photo/:id',(req,res)=>{
-  req.db.prepare('DELETE FROM photos WHERE patient=?').run(req.params.id);
+  patientPhotos.delete(req.db,req.params.id);
   res.json({ok:true});
 });
 
@@ -421,11 +373,11 @@ app.post('/api/session-photos/:type/:entry',(req,res)=>{
   const photo=readPhoto(req,res);
   if(!photo) return;
   const id=randomUUID();
-  req.db.prepare('INSERT INTO session_photos VALUES (?,?,?,?,?)').run(id,type,entry,photo.mime,photo.bytes);
+  sessionPhotos.add(req.db,{id,type,entry,...photo});
   res.status(201).json({id,type,entry});
 });
 app.get('/api/session-photos/:id',(req,res)=>{
-  const photo=req.db.prepare('SELECT p.mime,p.bytes,a.label FROM session_photos p LEFT JOIN questionnaire_attachments a ON a.photo=p.id WHERE p.id=?').get(req.params.id);
+  const photo=sessionPhotos.get(req.db,req.params.id);
   if(!photo) return res.sendStatus(404);
   if(photo.mime==='application/pdf'){
     const edition=photo.label?.match(/(Kurzfassung|Langfassung)\.pdf$/)?.[1];
@@ -435,7 +387,7 @@ app.get('/api/session-photos/:id',(req,res)=>{
   res.type(photo.mime).send(Buffer.from(photo.bytes));
 });
 app.delete('/api/session-photos/:id',(req,res)=>{
-  if(!req.db.prepare('DELETE FROM session_photos WHERE id=?').run(req.params.id).changes) return res.sendStatus(404);
+  if(!sessionPhotos.delete(req.db,req.params.id)) return res.sendStatus(404);
   res.json({ok:true});
 });
 
@@ -457,7 +409,7 @@ async function recognizeScan(db,id,bytes){
     text=(await runLocalOcr(bytes)).trim().slice(0,50000);
     status=text?'recognized':'empty';
   }catch{}
-  db.prepare("UPDATE anamnesis_scans SET status=?,text=? WHERE photo=? AND status NOT IN ('corrected','recognized')").run(status,text,id);
+  anamnesisScans.recognized(db,id,status,text);
   return status;
 }
 app.post('/api/anamnesis-scans/:entry',express.raw({type:'image/*',limit:'7mb'}),async(req,res)=>{
@@ -466,18 +418,13 @@ app.post('/api/anamnesis-scans/:entry',express.raw({type:'image/*',limit:'7mb'})
   const bytes=req.body,mime=req.get('Content-Type');
   if(!Buffer.isBuffer(bytes)||!validPhoto(mime,bytes))return res.status(400).json({error:'Bitte einen Scan als JPEG, PNG oder WebP auswählen.'});
   const id=randomUUID();
-  req.db.exec('BEGIN');
-  try{
-    req.db.prepare("INSERT INTO session_photos VALUES (?,'findings',?,?,?)").run(id,entry,mime,bytes);
-    req.db.prepare('INSERT INTO anamnesis_scans VALUES (?,?,?)').run(id,ocrLanguages?'pending':'disabled','');
-    req.db.exec('COMMIT');
-  }catch(error){req.db.exec('ROLLBACK');throw error;}
+  anamnesisScans.add(req.db,{id,entry,mime,bytes,status:ocrLanguages?'pending':'disabled'});
   const status=await recognizeScan(req.db,id,bytes);
   res.status(201).json({id,status});
 });
 app.post('/api/anamnesis-scans/:id/recognize',async(req,res)=>{
   const {id}=req.params;
-  const scan=req.db.prepare('SELECT s.status,p.bytes FROM anamnesis_scans s JOIN session_photos p ON p.id=s.photo WHERE s.photo=?').get(id);
+  const scan=anamnesisScans.get(req.db,id);
   if(!scan)return res.sendStatus(404);
   if(!ocrLanguages)return res.status(503).json({error:'Schrifterkennung ist noch nicht eingerichtet.'});
   if(['recognized','corrected'].includes(scan.status))return res.json({status:scan.status});
@@ -485,8 +432,7 @@ app.post('/api/anamnesis-scans/:id/recognize',async(req,res)=>{
 });
 app.put('/api/anamnesis-scans/:id/text',(req,res)=>{
   if(typeof req.body?.text!=='string'||req.body.text.length>50000)return res.status(400).json({error:'Bitte einen Scantext mit höchstens 50.000 Zeichen eingeben.'});
-  const updated=req.db.prepare("UPDATE anamnesis_scans SET text=?,status='corrected' WHERE photo=?").run(req.body.text,req.params.id);
-  if(!updated.changes)return res.sendStatus(404);
+  if(!anamnesisScans.correct(req.db,req.params.id,req.body.text))return res.sendStatus(404);
   res.json({ok:true});
 });
 
@@ -517,7 +463,7 @@ app.get('/api/google/callback',async(req,res)=>{
   }catch{res.redirect('/?google=error');}
 });
 app.delete('/api/google',(req,res)=>{
-  req.db.prepare("DELETE FROM settings WHERE key='google'").run();
+  settings.delete(req.db,'google');
   res.json({ok:true});
 });
 app.get('/api/google/busy',async(req,res)=>{
@@ -546,7 +492,7 @@ function berlinTimestamp(date,time){
 }
 async function sendReminders(){
   if(!smsEnabled) return;
-  for(const {id} of registry.prepare('SELECT id FROM accounts WHERE hash IS NOT NULL').all()){
+  for(const id of registry.accounts.withLogin()){
     const db=database(id);
     if(setting(db,'sms')!=='on') continue;
     for(const appointment of records(db,'appointments')){
@@ -554,14 +500,14 @@ async function sendReminders(){
       const until=berlinTimestamp(appointment.date,appointment.time)-Date.now();
       const p=get(db,'patients',appointment.patient);
       if(until<=0||until>86400000||!p?.sms||!/^\+[1-9]\d{6,14}$/.test(p.phone)) continue;
-      if(!db.prepare("INSERT OR IGNORE INTO shipments VALUES (?,'Wird gesendet')").run(appointment.id).changes) continue;
+      if(!shipments.claim(db,appointment.id)) continue;
       let status='Versand unklar';
       try{
         const sid=process.env.TWILIO_ACCOUNT_SID;
         const response=await fetch('https://api.twilio.com/2010-04-01/Accounts/'+encodeURIComponent(sid)+'/Messages.json',{method:'POST',headers:{Authorization:'Basic '+Buffer.from(sid+':'+process.env.TWILIO_AUTH_TOKEN).toString('base64')},body:new URLSearchParams({To:p.phone,From:process.env.TWILIO_FROM,Body:'Terminerinnerung: '+appointment.date.split('-').reverse().join('.')+' um '+appointment.time+' Uhr.'}),signal:AbortSignal.timeout(10000)});
         status=response.ok?'An Anbieter übergeben':response.status<500?'Versand fehlgeschlagen':'Versand unklar';
       }catch{}
-      db.prepare('UPDATE shipments SET status=? WHERE appointment=?').run(status,appointment.id);
+      shipments.setStatus(db,appointment.id,status);
     }
   }
 }

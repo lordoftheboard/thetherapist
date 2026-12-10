@@ -3,14 +3,6 @@ import {createHash, randomBytes, randomUUID} from 'node:crypto';
 import {defaultQuestionnaire} from './questionnaire-default.js';
 import {buildQuestionnaireAttachments, documentedAnswers} from './questionnaire-pdf.js';
 
-export const questionnaireSchema=`
-  CREATE TABLE IF NOT EXISTS questionnaire_templates (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS questionnaire_images (id TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes BLOB NOT NULL);
-  CREATE TABLE IF NOT EXISTS questionnaire_invitations (id TEXT PRIMARY KEY, patient TEXT NOT NULL, template TEXT NOT NULL, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
-  CREATE TABLE IF NOT EXISTS questionnaire_responses (id TEXT PRIMARY KEY, patient TEXT NOT NULL, created INTEGER NOT NULL, source TEXT NOT NULL, body TEXT NOT NULL);
-  CREATE INDEX IF NOT EXISTS questionnaire_responses_patient ON questionnaire_responses(patient,created);
-  CREATE TABLE IF NOT EXISTS questionnaire_attachments (photo TEXT PRIMARY KEY REFERENCES session_photos(id) ON DELETE CASCADE, label TEXT NOT NULL);
-`;
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const invitationLifetime=10*60*1000;
 const imageId=/^[a-f0-9]{64}$/;
@@ -199,24 +191,22 @@ function writeAnamnesis(db,patient,{entry,created,template,notes}){
     id:entry,patient,kind:'anamnesis',title:template.title,date,created,notes
   }));
 }
+// Wird einmalig von der Ausgangsmigration in db/tenant-migrations.js aufgerufen,
+// innerhalb der dortigen Transaktion.
 export function migrateLegacyQuestionnaires(db){
-  db.exec('BEGIN IMMEDIATE');
-  try{
-    const rows=db.prepare(`SELECT q.id,q.patient,q.created,q.body FROM questionnaire_responses q
-      JOIN records p ON p.type='patients' AND p.id=q.patient
-      WHERE COALESCE(json_extract(q.body,'$.entry'),'')=''`).all();
-    const update=db.prepare('UPDATE questionnaire_responses SET body=? WHERE id=?');
-    const noteSuffix='\n\nWeitere Antworten sind im ausgefüllten Fragebogen einsehbar.';
-    for(const row of rows){
-      const response=JSON.parse(row.body);
-      const entry=randomUUID();
-      const text=documentedAnswers(response.template,response.answers).map(({label,text})=>label+'\n'+text).join('\n\n');
-      const notes=text.length>20000?text.slice(0,20000-noteSuffix.length)+noteSuffix:text||'Fragebogen ohne eingetragene Antworten.';
-      writeAnamnesis(db,row.patient,{entry,created:row.created,template:response.template,notes});
-      update.run(JSON.stringify({...response,entry}),row.id);
-    }
-    db.exec('COMMIT');
-  }catch(error){db.exec('ROLLBACK');throw error;}
+  const rows=db.prepare(`SELECT q.id,q.patient,q.created,q.body FROM questionnaire_responses q
+    JOIN records p ON p.type='patients' AND p.id=q.patient
+    WHERE COALESCE(json_extract(q.body,'$.entry'),'')=''`).all();
+  const update=db.prepare('UPDATE questionnaire_responses SET body=? WHERE id=?');
+  const noteSuffix='\n\nWeitere Antworten sind im ausgefüllten Fragebogen einsehbar.';
+  for(const row of rows){
+    const response=JSON.parse(row.body);
+    const entry=randomUUID();
+    const text=documentedAnswers(response.template,response.answers).map(({label,text})=>label+'\n'+text).join('\n\n');
+    const notes=text.length>20000?text.slice(0,20000-noteSuffix.length)+noteSuffix:text||'Fragebogen ohne eingetragene Antworten.';
+    writeAnamnesis(db,row.patient,{entry,created:row.created,template:response.template,notes});
+    update.run(JSON.stringify({...response,entry}),row.id);
+  }
 }
 function storeResponse(db,patient,result){
   const {id,entry,created,source,template,answers,signature,attachments}=result;
@@ -239,14 +229,13 @@ function publicTemplate(db,template){
 }
 
 export function registerPublicQuestionnaires(app,registry,database,getPatient){
-  registry.exec(`CREATE TABLE IF NOT EXISTS questionnaire_tokens (id TEXT PRIMARY KEY, tenant TEXT NOT NULL, expires INTEGER NOT NULL)`);
   function invitation(req,res,next){
     const raw=req.get('X-Questionnaire-Code')||req.get('Authorization')?.replace(/^Bearer /,'');
     const token=raw?.match(/^[A-Za-z0-9_-]{43}$/)?.[0];
     const id=token&&hash(token);
-    const access=id&&registry.prepare('SELECT tenant FROM questionnaire_tokens WHERE id=? AND expires>?').get(id,Date.now());
-    if(access){
-      const db=database(access.tenant);
+    const tenant=id&&registry.questionnaireTokens.tenant(id);
+    if(tenant){
+      const db=database(tenant);
       const invite=db.prepare('SELECT * FROM questionnaire_invitations WHERE id=? AND expires>? AND used=0').get(id,Date.now());
       if(invite){
         const {template}=JSON.parse(invite.template);
@@ -347,10 +336,9 @@ export function registerPrivateQuestionnaires(app,registry,getPatient,publicUrl)
   app.post('/api/patients/:id/questionnaire-invitations',(req,res)=>{
     if(!getPatient(req.db,req.params.id))return res.sendStatus(404);
     const token=randomBytes(32).toString('base64url'), id=hash(token),expires=Date.now()+invitationLifetime;
-    registry.prepare('DELETE FROM questionnaire_tokens WHERE expires<=?').run(Date.now());
     req.db.prepare('DELETE FROM questionnaire_invitations WHERE expires<=?').run(Date.now());
     req.db.prepare('INSERT INTO questionnaire_invitations VALUES (?,?,?,?,0)').run(id,req.params.id,JSON.stringify({template:templateFor(req.db)}),expires);
-    registry.prepare('INSERT INTO questionnaire_tokens VALUES (?,?,?)').run(id,req.account.id,expires);
+    registry.questionnaireTokens.create(id,req.account.id,expires);
     const path='/fragebogen?code='+token;
     res.status(201).json({token,url:publicUrl?new URL(path,publicUrl).href:path,expires});
   });

@@ -3,52 +3,6 @@ import {createHash,randomUUID} from 'node:crypto';
 import {parse} from 'csv-parse/sync';
 import express from 'express';
 
-export const bankingSchema=`
-  CREATE TABLE IF NOT EXISTS bank_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, bank TEXT NOT NULL, iban TEXT NOT NULL UNIQUE);
-  CREATE TABLE IF NOT EXISTS bank_bookings (account TEXT NOT NULL REFERENCES bank_accounts(id), fingerprint TEXT NOT NULL, occurrence INTEGER NOT NULL, date TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(account,fingerprint,occurrence));
-  CREATE INDEX IF NOT EXISTS bank_bookings_date ON bank_bookings(date);
-  CREATE TABLE IF NOT EXISTS bank_patient_assignments (
-    account TEXT NOT NULL, fingerprint TEXT NOT NULL, occurrence INTEGER NOT NULL, patient TEXT,
-    PRIMARY KEY(account,fingerprint,occurrence),
-    FOREIGN KEY(account,fingerprint,occurrence) REFERENCES bank_bookings(account,fingerprint,occurrence) ON DELETE CASCADE
-  );
-  CREATE TABLE IF NOT EXISTS bank_receipt_assignments (
-    account TEXT NOT NULL, fingerprint TEXT NOT NULL, occurrence INTEGER NOT NULL, invoice TEXT,
-    PRIMARY KEY(account,fingerprint,occurrence),
-    FOREIGN KEY(account,fingerprint,occurrence) REFERENCES bank_bookings(account,fingerprint,occurrence) ON DELETE CASCADE
-  );
-  CREATE TABLE IF NOT EXISTS bank_session_assignments (
-    account TEXT NOT NULL, fingerprint TEXT NOT NULL, occurrence INTEGER NOT NULL, session TEXT,
-    PRIMARY KEY(account,fingerprint,occurrence),
-    FOREIGN KEY(account,fingerprint,occurrence) REFERENCES bank_bookings(account,fingerprint,occurrence) ON DELETE CASCADE
-  );
-  CREATE TABLE IF NOT EXISTS bank_prepayments (
-    account TEXT NOT NULL, fingerprint TEXT NOT NULL, occurrence INTEGER NOT NULL, invoice TEXT NOT NULL,
-    PRIMARY KEY(account,fingerprint,occurrence),
-    FOREIGN KEY(account,fingerprint,occurrence) REFERENCES bank_bookings(account,fingerprint,occurrence) ON DELETE CASCADE
-  );
-`;
-export function migrateBankAssignments(db){
-  db.exec('BEGIN IMMEDIATE');
-  try{
-    if(!db.prepare("SELECT 1 FROM settings WHERE key='bank-patient-assignments-v1'").get()){
-      db.exec(`
-        INSERT OR IGNORE INTO bank_patient_assignments
-          SELECT a.account,a.fingerprint,a.occurrence,json_extract(r.body,'$.patient')
-          FROM bank_receipt_assignments a LEFT JOIN records r ON r.type='invoices' AND r.id=a.invoice;
-        INSERT OR IGNORE INTO bank_patient_assignments
-          SELECT a.account,a.fingerprint,a.occurrence,json_extract(r.body,'$.patient')
-          FROM bank_session_assignments a LEFT JOIN records r ON r.type='findings' AND r.id=a.session;
-        INSERT OR IGNORE INTO bank_patient_assignments
-          SELECT a.account,a.fingerprint,a.occurrence,json_extract(r.body,'$.patient')
-          FROM bank_prepayments a JOIN records r ON r.type='invoices' AND r.id=a.invoice;
-        INSERT INTO settings (key,value) VALUES ('bank-patient-assignments-v1','1');
-      `);
-    }
-    db.exec('COMMIT');
-  }catch(error){db.exec('ROLLBACK');throw error;}
-}
-
 const formats=['bawag','erste','other'];
 const countryLengths={AT:20,DE:22,CH:21,LI:21,IT:27,FR:27,BE:16,NL:18,ES:24,SK:24,CZ:24,SI:19,HU:28,PL:28,GB:22,IE:22,RO:24,HR:21};
 export const normalizeIban=value=>String(value??'').replace(/\s/g,'').toUpperCase();

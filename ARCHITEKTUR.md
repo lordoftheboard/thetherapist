@@ -1,165 +1,200 @@
-# Praxisraum – Architektur der verschlüsselten Praxisverwaltung
+# Praxisraum – Architektur
 
-Im Zielmodell arbeitet die Praxis mit einem installierten, signierten Client. Die SaaS verwaltet Zugänge, trennt Mandanten, synchronisiert verschlüsselte Daten und führt vorbereitete Versandaufträge aus. Der Client entschlüsselt die Patientenakte auf dem Praxisgerät. Patientinnen und Patienten können Anamnesebögen im Browser ausfüllen und freigegebene Dokumente ohne Installation abrufen.
+Praxisraum soll mit **derselben Architektur** in drei Betriebsarten laufen: als Einzelplatzlösung auf dem Notebook einer Therapeutin oder eines Therapeuten, als Server im Netzwerk einer Gruppenpraxis und als SaaS über das Internet. Sensible Daten werden auf Feldebene verschlüsselt. Lokal und im eigenen Netzwerk entscheidet die Praxis, ob sie die Verschlüsselung nutzt.
 
-## 1. Ausgangslage im Repository
+Dieses Dokument beschreibt die Zielarchitektur, die getroffenen Entscheidungen und den Umsetzungsstand.
 
-Der aktuelle MVP ist eine responsive React-Anwendung mit Vite, einem Node.js-/Express-Server und SQLite. Der Server verarbeitet die fachlichen Daten im Klartext. Die nachfolgenden Abschnitte beschreiben den geplanten Umbau. Die bisherigen Windows- und macOS-Pakete starten den MVP mit einem lokalen Server und öffnen die Oberfläche im Browser.
+## 1. Entscheidungen im Überblick
 
-| Bereich | Umsetzung im MVP |
+| Thema | Entscheidung |
 |---|---|
-| Anmeldung und Mandantentrennung | `accounts.sqlite` enthält u. a. Praxiszugänge, Sitzungen und die Zuordnung von Fragebogen-Tokens. Die API ermittelt die Praxis über die geprüfte Sitzung. Jede Praxis hat eine eigene Datei `<Praxis-ID>.sqlite` unter `DATA_DIR`. Aktuell gibt es einen Praxiszugang je Mandant. |
-| Patientenakte | Stammdaten, Sitzungen, Anamnesen, Befunde, Termine und Rechnungen liegen in der Praxisdatenbank. Fotos, Scans und Fragebogenanhänge werden dort als Binärdaten gespeichert. |
-| Dokumente | Der Server erstellt Rechnungen und Fragebogen-PDFs mit PDFKit. PDF.js zeigt Rechnungen im Browser an. Tesseract kann Scans auf dem App-Server verarbeiten. |
-| Patientenlink | Der Server liefert einen leeren, für die Einladung festgelegten Fragebogen. Der Link gilt ab Erstellung zehn Minuten und wird mit der erfolgreichen Abgabe verbraucht. Heute verarbeitet der Server die Antworten und aktualisiert die Patientenakte. |
-| Finanzen und Integrationen | Servermodule verarbeiten Tarife, Rechnungsstatus, Bank-CSV, Zahlungszuordnung und offene Beträge. Für Rechnungen gibt es einen lokalen Mail-Ausgang und optional SMTP. Weitere Integrationen sind Google-Kalender-Belegtzeiten und SMS-Erinnerungen. |
+| Betriebsarten | Ein Programm, drei Betriebsprofile: `local`, `lan`, `saas` (Abschnitt 2). |
+| Mandantentrennung | Eine SQLite-Datei je Praxis, dazu eine zentrale Registry ohne Patientendaten. |
+| Datenbank | SQLite in allen Betriebsarten. Der Zugriff läuft über eine Speicherschicht, damit Postgres später möglich bleibt. |
+| Datenmodell | Relational mit eigenen Tabellen je Fachobjekt. Die heutige Sammeltabelle `records` wird aufgelöst. |
+| Verschlüsselung | Auf Feldebene, nur für sensible Felder, über ein einheitliches Speicherformat mit den Modi `none` und `aead`. |
+| Ort der Entschlüsselung | **Auf dem Server**, mit Schlüsseln, die nur mit dem Passwort eines Benutzers geöffnet werden (Abschnitt 3). |
+| Pflicht zur Verschlüsselung | `local` und `lan`: wählbar. `saas`: immer aktiv. |
+| Rechnungsversand | Mit Kennwort verschlüsseltes PDF (AES-256) und/oder Download-Link mit 24 Stunden Gültigkeit. Das Kennwort erhält der Patient über einen anderen Kanal. |
+| SaaS ohne Einsicht des Betreibers | Späterer Ausbau mit Entschlüsselung im Client (Abschnitt 10). Das Speicherformat ist darauf vorbereitet. |
 
-Implementierung und Betriebsparameter stehen in [server.js](server.js), [questionnaires.js](questionnaires.js), [invoice-lifecycle.js](invoice-lifecycle.js), [banking.js](banking.js) und der [README](README.md).
-
-## 2. Zielarchitektur und Vertrauensgrenzen
-
-```mermaid
-flowchart TB
-    Release["Unabhängige Release-Infrastruktur"] -->|"signiertes Installationspaket und Updates"| Client
-    subgraph Praxis["Praxisgerät"]
-        Client["Installierter Client mit React-Oberfläche"]
-        Lokal["Entsperrte Akte, Suche, OCR, PDF und Abrechnung"]
-        Client --- Lokal
-    end
-    subgraph Dienst["Praxisraum-SaaS"]
-        API["API für Anmeldung, Berechtigungen und Synchronisierung"]
-        Register[("Praxis-, Benutzer- und Gerätezuordnung")]
-        Daten[("Getrennte Datenbank pro Praxis mit verschlüsselten Inhalten")]
-        Versand["Freigaben und Versandaufträge"]
-        API --- Register
-        API --- Daten
-        API --- Versand
-    end
-    Client <-->|"HTTPS, verschlüsselte Akten und erlaubte Metadaten"| API
-    Formular["Patientenbrowser mit unabhängig ausgeliefertem Formular"] -->|"verschlüsselte Einsendung"| API
-    Versand -->|"freigegebene Zustelldaten"| Provider["Mail- oder SMS-Dienst"]
-```
-
-**Schutzziel.** Eine Kopie der Praxisdatenbank, ein entwendetes Backup oder ein kompromittierter Speicher- und API-Server soll keine lesbaren Akten liefern. Dafür umfasst die Verschlüsselung auch Fotos, Unterschriften, Suchindizes, Buchungstexte und Dokumentkopien, aus denen sich Behandlungen rekonstruieren lassen. Ein kompromittiertes, entsperrtes Praxisgerät kann Klartext lesen. Ein kompromittierter Server kann außerdem Daten löschen, ältere Stände ausliefern oder die Synchronisierung unterbrechen. Vertraulichkeit, Integrität und Wiederherstellbarkeit erfordern jeweils eigene Maßnahmen.
-
-**Vertrauen in den Client.** Der Client enthält Oberfläche und Kryptografie-Code. Updates werden vor der Installation gegen einen bereits vertrauenswürdigen Signaturschlüssel geprüft. Release-Zugang, Signierschlüssel und Update-Auslieferung sind von der SaaS-API zu trennen. API-Antworten werden als Daten verarbeitet. Als Desktop-Laufzeit kommen beispielsweise Tauri oder Electron infrage. Die Auswahl ist offen.
-
-**Bewertete Alternativen.** Ein serverseitiger KMS, etwa OpenBao Transit, könnte pro Praxis einen Datenschlüssel schützen. In diesem Modell kann ein berechtigter Server Daten für PDF und OCR entschlüsseln. Bei einer reinen Browser-App mit lokaler Kryptografie vertraut die Praxis bei jedem Laden dem ausgelieferten Frontend. Der signierte Client reduziert diese Abhängigkeit vom SaaS-Betreiber und ermöglicht weiterhin zentrale Synchronisierung.
-
-## 3. Schlüssel, Geräte und Wiederherstellung
-
-| Schlüssel oder Zugang | Zweck und Speicherort |
-|---|---|
-| **Akten-DEK** (Data Encryption Key) | Zufälliger Datenschlüssel je Akte. Der Client verschlüsselt damit Inhalte oder schützt weitere Schlüssel für große Anhänge. Der Server speichert die verschlüsselten Daten und den verpackten DEK. |
-| **Praxis-KEK** (Key Encryption Key) | Schützt die DEKs und den privaten Empfangsschlüssel der Praxis. Die Praxis verwaltet ihn beispielsweise in ihrem Bitwarden-Tresor. Bitwarden ist hier Aufbewahrungsort. Die App entsperrt die Schlüssel lokal. |
-| **Empfangsschlüsselpaar** | Der öffentliche Schlüssel mit Schlüssel-ID und Status darf im Praxisprofil liegen. Der Patientenbrowser verwendet ihn für neue Einsendungen. Der passende private Schlüssel ist unter dem KEK geschützt und wird im Praxis-Client verwendet. |
-| **Dokumentenkennwort des Patienten** | Eigenes zufälliges Geheimnis zum Öffnen eines PDF-Exports. Wenn die Praxis es für weitere Dokumente verwenden möchte, speichert der Client es unter dem Akten-DEK verschlüsselt. |
-| **Signaturschlüssel für Releases** | Der Herausgeber signiert Updates. Der Client prüft sie mit dem mitgelieferten öffentlichen Prüfschlüssel. Die Release-Infrastruktur ist eine eigene Vertrauensdomäne. |
+## 2. Betriebsarten
 
 ```mermaid
 flowchart LR
-    KEK["Praxis-KEK"] -->|"entsperrt lokal"| DEK["Akten-DEK"]
-    DEK -->|"entschlüsselt"| Akte["Patientenakte und Dokumentenkennwort"]
-    KEK -->|"entsperrt lokal"| Privat["Privater Empfangsschlüssel"]
-    Pub["Öffentlicher Empfangsschlüssel"] -->|"schützt den Einmalschlüssel"| Umschlag["Verpackter Schlüssel der Einsendung"]
-    Privat -->|"öffnet"| Umschlag
-    Umschlag -->|"im Praxis-Client"| Einmal["Einmalschlüssel für genau diesen Bogen"]
-```
-
-Für die Umsetzung sind geprüfte Kryptografie-Bibliotheken und ein versioniertes Nachrichtenformat vorzusehen. Ein möglicher Baustein für Inhalte ist AES-256-GCM mit einem pro Schlüssel eindeutigen Nonce. Praxis-ID, Objekt-ID, Formatversion und Schlüssel-ID werden kryptografisch an das Objekt gebunden. Große Anhänge benötigen ein geeignetes, authentifiziertes Dateiformat. Verschlüsselte Inhalte und Schlüsselmaterial dürfen weder in Diagnoseprotokollen noch in ungeschützten temporären Dateien als Klartext zurückbleiben.
-
-**Mehrere Geräte und Mitarbeitende.** SaaS-Anmeldung mit MFA, Gerätefreigabe und lokales Entsperren sind eigene Vorgänge. Ein bestehendes vertrauenswürdiges Gerät oder ein Wiederherstellungsgeheimnis autorisiert ein neues Gerät. Für Teams sind personenbezogene Berechtigungen und geräte- oder nutzerbezogen verpackte Schlüssel vorzusehen. Wer den gemeinsamen Praxis-KEK bereits kopiert hat, behält ihn auch nach Entzug des Logins. Sperren, Rotation und der Umgang mit bereits heruntergeladenen Daten gehören deshalb zusammen.
-
-**Rotation und Verlust.** Bei einem planmäßigen KEK-Wechsel kann der Client die DEKs neu verpacken. Nach einem Schlüsselabfluss sind auch potenziell offengelegte DEKs und betroffene Inhalte zu betrachten. Neue Einladungen verwenden den aktuellen öffentlichen Empfangsschlüssel. Frühere private Schlüssel bleiben für ausstehende Einsendungen und benötigte Backups verfügbar. Eine separat verwahrte Wiederherstellungskopie mit erprobtem Wiederherstellungsablauf ist Voraussetzung für den produktiven Einsatz. Ein SaaS-Passwort-Reset stellt nur den Zugang zur API wieder her.
-
-## 4. Anamnese ohne laufenden Praxis-Client
-
-```mermaid
-sequenceDiagram
-    participant C as Praxis-Client
-    participant S as SaaS
-    participant P as Patientenbrowser
-    C->>S: Einladung für eine Akte und Vorlagenversion anlegen
-    C-->>P: Persönlichen Formularlink übermitteln
-    P->>S: Leere Vorlage und Einladungsdaten abrufen
-    P->>P: Praxisbindung und öffentlichen Empfangsschlüssel prüfen
-    P->>P: Antworten, Unterschrift und Schmerzbild mit Einmalschlüssel verschlüsseln
-    P->>S: Verschlüsselten Bogen und für die Praxis verpackten Einmalschlüssel abgeben
-    S->>S: Gültigkeit prüfen, Einsendung speichern und Einladung atomar verbrauchen
-    C->>S: Einsendung bei nächster Synchronisierung abrufen
-    C->>C: Entschlüsseln, Stammdaten übernehmen und Anamnese mit Anhängen anlegen
-```
-
-Die Zehn-Minuten-Frist gilt auch beim Absenden. Der Patientenlink gibt ausschließlich die für den Bogen benötigte Vorlage frei. Im Zielmodell erstellt der entsperrte Praxis-Client Kurz- und Langfassung sowie den Verlaufseintrag. Eine bereits verarbeitete Einsendungs-ID verhindert doppelte Einträge bei Wiederholungen.
-
-**Echtheit des Schlüssels.** Die Formularseite braucht eine vom API-Server unabhängig kontrollierte Auslieferung und einen verlässlichen Nachweis für die Bindung zwischen Praxis, Einladung und öffentlichem Schlüssel. Ein möglicher Entwurf ist eine vom Praxis-Client signierte Einladung mit einem separat bestätigten Prüfschlüssel. Ein Fingerabdruck aus derselben ungesicherten API-Antwort genügt dafür nicht. Auch Vorlagen und Bilder sind als passive Daten zu behandeln. Die Wahl des Verfahrens zur erstmaligen Bestätigung des Prüfschlüssels ist vor der Implementierung offen zu entscheiden.
-
-## 5. PDF-Export, Downloadlink und Versand bei geschlossener Praxis
-
-```mermaid
-sequenceDiagram
-    participant C as Entsperrter Praxis-Client
-    participant S as SaaS und Versandwarteschlange
-    participant P as Patient
-    C->>C: Akte lokal öffnen und PDF mit Öffnungskennwort verschlüsseln
-    C-->>P: Kennwort über getrennten, geprüften Kanal mitteilen
-    C->>S: Verschlüsselten Export, Empfänger, Freigabe und Versandzeit speichern
-    S-->>P: Zum Versandzeitpunkt einen 24 Stunden gültigen Link senden
-    P->>S: Export während der Linkgültigkeit abrufen
-    P->>P: PDF mit dem Dokumentenkennwort öffnen
-    opt Link abgelaufen und Freigabe weiterhin aktiv
-        P->>S: Ersatzlink anfordern
-        S-->>P: Neuen Link an die bestätigte Adresse senden
+    subgraph Gemeinsam["Gleicher Code in allen Betriebsarten"]
+        UI["React-Oberfläche"]
+        API["Node.js/Express-API mit Fachlogik"]
+        Store["Speicherschicht mit Feldverschlüsselung"]
+        Reg[("Registry: Praxen, Logins, Sitzungen")]
+        T1[("Praxis A.sqlite")]
+        T2[("Praxis B.sqlite")]
+        UI --> API --> Store
+        Store --> Reg
+        Store --> T1
+        Store --> T2
     end
 ```
 
-Der Server kann einen **vorbereiteten Export** bei geschlossenem Client versenden oder erneut zugänglich machen. Eine neue Akte mit inzwischen ergänzten Sitzungen kann er erst nach Verarbeitung durch einen entsperrten Client bereitstellen. Alternativ kann der Versanddienst das bereits geschützte PDF direkt anhängen. Die Einwilligung und die bestätigte Empfängeradresse müssen zur konkreten Freigabe passen. Für einen freigegebenen PDF-Anhang ist ein modernes Verschlüsselungsverfahren mit starkem Öffnungskennwort vorzusehen, etwa AES-256, Revision 6.
+| | `local` (Notebook) | `lan` (Gruppenpraxis) | `saas` |
+|---|---|---|---|
+| Erreichbar unter | nur `127.0.0.1` | Praxisnetz, TLS verpflichtend | Internet, TLS verpflichtend |
+| Praxen je Installation | genau eine | genau eine | viele |
+| Benutzer | in der Regel einer | mehrere | mehrere je Praxis |
+| Verschlüsselung | wählbar | wählbar | immer aktiv |
+| Einrichtung der Praxis | automatisch beim ersten Start | Einrichtungsassistent oder Kommandozeile | Provisionierung durch den Betreiber |
+| Betrieb | Therapeut/in | Praxis oder deren IT-Dienstleister | Betreiber als Auftragsverarbeiter |
+| Demo-Modus | aus | aus | aus, nur ausdrücklich für Vorführungen |
 
-**Einstellungen für die Freigabe**
+Eine Installation mit einer Praxis ist im Code kein Sonderfall: Sie ist eine Registry mit genau einem Mandanten. Das Profil steuert nur Bindungsadresse, Pflicht zu TLS und Verschlüsselung, Provisionierung und Demo-Modus.
 
-- **Kennwort.** Ein dauerhaftes Kennwort pro Patient vereinfacht wiederkehrende Rechnungen. Sein Verlust gefährdet alle erreichbaren PDFs mit demselben Kennwort. Für einen vollständigen Aktenexport kann die Praxis ein separates Exportkennwort verwenden. Ein Wechsel wirkt auf neu erzeugte PDFs.
-- **Link und Freigabedauer.** Der Downloadlink gilt im Entwurf 24 Stunden. Ersatzlinks gehen nur innerhalb der von der Praxis festgelegten Freigabedauer an die bestätigte Adresse und ersetzen den alten Link. Widerruf und Ablauf beenden weitere Abrufe. Bereits heruntergeladene Kopien bleiben lesbar.
-- **Zustelldaten.** Adresse, Versandzeit, Auftragsstatus und der neutrale Nachrichtentext stehen dem Versanddienst zur Verfügung. Das PDF-Kennwort wird separat übermittelt. Versandaufträge benötigen eine eindeutige ID, eine Prüfung von Widerruf und Einwilligung vor dem Versand sowie einen eigenen Status bei unklarem Provider-Ergebnis.
+Heute lauscht der Server standardmäßig auf `0.0.0.0`, und der Demo-Modus ist aktiv, solange `DEMO` nicht auf `0` steht. Beides wird mit den Betriebsprofilen umgestellt (Phase 6).
 
-## 6. Fachfunktionen an der Verschlüsselungsgrenze
+## 3. Entschlüsselung auf dem Server
 
-| Vorgang | Verarbeitung im Zielmodell |
+Die Fachlogik (PDF-Erzeugung, Tarife, Rechnungsstatus, Bankabgleich, Dashboard, OCR, SMS-Erinnerungen) läuft auf dem Server und braucht Klartext. Deshalb entschlüsselt der Server, aber nur mit Schlüsseln, die ein angemeldeter Benutzer freigibt:
+
+1. Jede Praxis hat einen zufälligen **Praxisschlüssel**.
+2. Der Praxisschlüssel liegt **für jeden Benutzer einzeln verpackt** in der Praxisdatenbank, geschützt mit einem Schlüssel, der aus dem Passwort des Benutzers abgeleitet ist.
+3. Beim Login leitet der Server den Benutzerschlüssel ab, entpackt den Praxisschlüssel und hält ihn **nur im Arbeitsspeicher**, solange eine Sitzung dieser Praxis aktiv ist.
+4. Ohne aktive Sitzung kann der Server die sensiblen Felder nicht lesen.
+
+**Wogegen das schützt:** gestohlene Datenbankdateien, Backups und Speichermedien, ein verlorenes Notebook ohne laufende Sitzung, versehentlich offengelegte Kopien und Protokolle.
+
+**Wogegen das nicht schützt:** Wer den laufenden Server kontrolliert, kann Schlüssel und Klartext abgreifen, solange Benutzer angemeldet sind, und durch veränderten Servercode auch Passwörter mitschreiben. Lokal und im Praxisnetz ist der Betreiber die Praxis selbst, das Risiko liegt also bei ihr. Im SaaS sind es der Betreiber, sein Hosting-Anbieter und jeder, der den Server übernimmt. Bietet Praxisraum SaaS an, muss das offen kommuniziert werden. Soll der Betreiber technisch keine Einsicht haben, ist der Ausbau aus Abschnitt 10 nötig.
+
+**Damit der Ausbau ohne Schemaänderung möglich bleibt:**
+
+- Kryptografie liegt ausschließlich in einem eigenen Modul mit klarer Schnittstelle und verwendet WebCrypto, das in Node.js und im Browser gleich funktioniert.
+- Die Fachlogik erhält entschlüsselte Objekte und hängt nicht von Express oder SQL ab, damit sie später im Client laufen kann.
+- Schlüsselhierarchie und Speicherformat sind bereits so angelegt, wie der Client sie später braucht.
+
+## 4. Datenmodell und Feldklassifikation
+
+Jede Spalte wird im Code einer von drei Klassen zugeordnet. Ein Test schlägt fehl, wenn eine neue Spalte keine Klasse hat.
+
+| Klasse | Inhalt | Speicherung |
+|---|---|---|
+| **Struktur** | IDs, Fremdschlüssel, Zeitstempel, Status, Revisionen, Rechnungsnummern | Klartext, nötig für Integrität, Sortierung und Sperren |
+| **Allgemein** | Einstellungen ohne Geheimnisse, Fragebogenvorlagen, Tarife, Praxisanschrift | Klartext |
+| **Sensibel** | Patientenstammdaten, Verlauf, Befunde, Fotos, Scans, OCR-Text, Fragebogenantworten, Unterschriften, Rechnungsinhalte, Rechnungsdokumente, Mailtexte, Bankbuchungstexte, IBAN, OAuth-Tokens | Verschlüsselungsformat aus Abschnitt 5 |
+
+Leicht zu übersehen sind:
+
+- **Geheimnisse in den Einstellungen.** Das Google-Refresh-Token liegt heute in `settings`. Es ist eine Einstellung, aber sensibel.
+- **Kopien von Inhalten.** `sent_mail` (Mailtext und PDF), `invoice_documents` (Patientenanschrift), `bank_bookings.body` und Fragebogeneinladungen enthalten Patientendaten.
+- **Metadaten.** Zeitstempel und Zuordnungen wie „Notiz gehört zu Patient X“ bleiben Klartext. Sie verraten Häufigkeit und Umfang einer Behandlung, aber keine Inhalte. Das wird bewusst akzeptiert und in der Datenschutzdokumentation beschrieben.
+- **Fragebogenvorlagen.** Sie gelten als allgemein. Sehr spezifische Vorlagen können Hinweise auf Behandlungsschwerpunkte geben.
+
+**Folgen für das relationale Modell.** Auf verschlüsselten Feldern kann SQLite nicht filtern, sortieren, summieren oder Eindeutigkeit prüfen. Beträge für Auswertungen bleiben deshalb als Strukturdaten im Klartext, oder die Auswertung läuft nach dem Entschlüsseln. Für exakte Suche, etwa die IBAN beim Bankabgleich, gibt es einen **Suchindex** aus einem HMAC mit eigenem Schlüssel. Volltextsuche läuft über die entschlüsselten Daten im Arbeitsspeicher.
+
+Jede Tabelle mit veränderlichen Fachdaten erhält eine **Revision**. Der Server akzeptiert eine Änderung nur gegen die erwartete Revision. Das verhindert, dass sich mehrere Benutzer gegenseitig überschreiben, und ist später die Grundlage für die Synchronisierung.
+
+## 5. Verschlüsselung auf Feldebene
+
+### Speicherformat
+
+Jedes sensible Feld wird mit einem kleinen Kopf gespeichert:
+
+| Teil | Inhalt |
 |---|---|
-| Patientenakte, Suche und OCR | Stammdaten, Verlauf, Fotos, Originalscans und erkannter Text werden im Client verarbeitet. Lokale Indizes und Caches benötigen denselben Schutz wie die Akte. |
-| Rechnungen und Tarife | Der Client berechnet Positionen, Hausbesuchszuschläge und PDFs. Für mehrere Geräte muss eine einzige Stelle die jährlich fortlaufenden Rechnungsnummern pro Praxis atomar vergeben. Im Entwurf vergibt der Server die Nummer anhand einer eindeutigen Vorgangs-ID. Ausgestellte Rechnungen, Stornos und Gutschriften bleiben nachvollziehbar. |
-| Bank-CSV, Zahlungszuordnung und Dashboard | Der Client liest Buchungstexte, Namen, IBAN, Rechnungen und Sitzungen aus den entschlüsselten Daten und berechnet die Zuordnung und offene Beträge. Der Server kann verschlüsselte Ergebnisse synchronisieren. Doppelte Importe und parallele Abrechnung müssen weiterhin erkannt werden. |
-| Kalender und SMS | Vollständige Termin- und Patientendetails können lokal bleiben. Automatische SMS brauchen einen vorbereiteten Auftrag mit Zielnummer, erlaubtem Inhalt und Versandzeit. Kalender-Belegtzeiten und OAuth-Zugangsdaten haben eigene Berechtigungen und Aufbewahrungsregeln. |
+| Formatversion | Version des Formats, damit es später erweitert werden kann |
+| Modus | `none` (Klartext) oder `aead` (AES-256-GCM) |
+| Schlüssel-ID | Welcher Schlüssel in welcher Version verwendet wurde |
+| Nonce | Zufällig, 96 Bit, nur bei `aead` |
+| Nutzdaten | Klartext oder Chiffrat mit Authentifizierungs-Tag |
 
-Eine sinnvolle API beschränkt offen zugängliche Felder auf die für Berechtigungen, Synchronisierung und konkrete Aufträge benötigten Daten, etwa undurchsichtige Objekt-IDs, Revisionen, Freigabefristen und Zustellstatus. Auch diese Metadaten können Rückschlüsse auf ein Behandlungsverhältnis erlauben.
+Als zusätzliche authentifizierte Daten gehen Praxis-ID, Tabelle, Spalte, Zeilen-ID und Formatversion ein. Ein verschlüsselter Wert lässt sich daher nicht unbemerkt in eine andere Zeile, Spalte oder Praxis kopieren.
 
-## 7. Versionswechsel und Migration
+Weil der Modus in jedem Feld steht, ist das Schema in beiden Modi identisch. Ein Wechsel zwischen `none` und `aead` ist ein Migrationsjob, der Feld für Feld umschreibt und unterbrochen werden kann. Gemischte Zustände während des Wechsels sind zulässig. Große Anhänge (Fotos, Scans, PDFs) werden in Blöcken verschlüsselt.
 
-Client-Release, API-Version, serverseitiges SQLite-Schema und Format der verschlüsselten Nutzdaten werden unabhängig versioniert. Die **Formatversion** beschreibt, wie der Client einen Datensatz liest. Die **Revision** bezeichnet den aktuellen Änderungsstand dieses konkreten Datensatzes.
+### Schlüsselhierarchie
 
 ```mermaid
-flowchart TD
-    A["Server erweitern und bestehende Clients unterstützen"] --> B["Signierten Client ausrollen, der alte und neue Formate liest"]
-    B --> C["Client entschlüsselt alten Datensatz und wandelt ihn lokal um"]
-    C --> D{"Schreibformat erlaubt und Basisrevision aktuell?"}
-    D -->|"Ja"| E["Atomar speichern und neue Revision bestätigen"]
-    D -->|"Revision veraltet"| F["Aktuellen Stand laden und Konflikt lokal auflösen"]
-    F --> D
-    D -->|"Format zu alt"| G["Schreibzugriff stoppen, Entwurf sichern und Update anfordern"]
-    E --> H["Nach Kompatibilitätsprüfung alte Schreibversion auslaufen lassen"]
+flowchart LR
+    PW["Passwort des Benutzers"] -->|"Ableitung (scrypt oder Argon2id)"| UK["Benutzerschlüssel"]
+    RK["Wiederherstellungsschlüssel"] --> PK
+    UK -->|"entpackt"| PK["Praxisschlüssel"]
+    PK -->|"entpackt"| DK["Datenschlüssel je Patientenakte"]
+    PK -->|"leitet ab"| BI["Schlüssel für Suchindizes"]
+    DK -->|"verschlüsselt"| F["Sensible Felder und Anhänge"]
 ```
 
-**Release-Ablauf.** Der Client fragt unterstützte Funktionen, Lese- und Schreibformate sowie die Mindestversion ab. Zuerst wird der Server abwärtskompatibel erweitert. Danach kann der neue Client verteilt werden. Alte Clients dürfen unbekannte Felder oder neuere Formate nicht überschreiben. Änderungen an der Oberfläche benötigen meist keine Datenmigration. Für eine geänderte fachliche Bedeutung, etwa eine neue Darstellung der Sitzungsdauer, braucht es eine explizite Umwandlung.
+- **Login und Verschlüsselung sind getrennt.** Aus dem Passwort werden zwei unabhängige Werte abgeleitet: einer prüft die Anmeldung, der andere entpackt den Praxisschlüssel. Der gespeicherte Login-Hash hilft daher nicht beim Entschlüsseln.
+- **Datenschlüssel je Akte.** Sie erlauben gezieltes Löschen durch Vernichten des Schlüssels und sind die Grundlage für die spätere Entschlüsselung im Client.
+- **Wiederherstellung ist Pflicht.** Beim Einschalten der Verschlüsselung erzeugt die Anwendung einen Wiederherstellungsschlüssel, den die Praxis offline verwahrt. Ohne ihn sind die Daten bei vergessenen Passwörtern verloren. Ein Passwort-Reset durch einen Administrator ersetzt ihn nicht.
+- **Rotation.** Ein neuer Praxisschlüssel verpackt die Datenschlüssel neu. Nach einem Schlüsselabfluss werden auch die betroffenen Inhalte neu verschlüsselt.
 
-**Offline, Abbruch und Wiederholung.** Ein Offline-Entwurf enthält seine Basisrevision und eine eindeutige Vorgangs-ID. Der Server akzeptiert eine Änderung nur gegen die erwartete Revision und bestätigt wiederholte Übertragungen desselben Vorgangs konsistent. Die Umwandlung erfolgt pro Objekt atomar und kann in kleinen Chargen fortgesetzt werden. Konflikte werden nach dem Entschlüsseln lokal aufgelöst. Nummernvergabe, Rechnungsstatus, Mailversand und Zahlungen brauchen eigene Regeln gegen doppelte Seiteneffekte.
+### Hintergrundaufgaben ohne angemeldeten Benutzer
 
-**Erste Umstellung des heutigen MVP.** Vor dem Wechsel werden Umfang und Anzahl der Datensätze, Anhänge, Dokumente, Mailarchive und Integrationsdaten je Praxis erfasst. Nach gesichertem Backup und Wiederherstellungstest richtet die Praxis ihre Schlüssel ein. Ein autorisierter Client liest die bisherigen Daten über einen geschützten Kanal, verschlüsselt sie und schreibt eine getrennte Zielrepräsentation. Für den Umstieg ist ein kurzes Schreibfenster mit Sperre oder eine geprüfte Übernahme zwischenzeitlicher Änderungen nötig. Erst nach lokalem Entschlüsselungstest, Inhaltsabgleich und bestätigter Übernahme wird je Praxis umgeschaltet. Frühere Klartextbestände in SQLite-Dateien, WAL-Dateien, Exporten und Backups erhalten einen dokumentierten Umgang und Löschfristen unter Beachtung der Aufbewahrungspflichten.
+SMS-Erinnerungen laufen auch nachts. Ohne aktive Sitzung ist der Praxisschlüssel nicht verfügbar. Beim Anlegen oder Ändern eines Termins erzeugt der Server deshalb einen **Versandauftrag**, der nur Zielnummer, Zeitpunkt und neutralen Text enthält. Diese Daten liegen bewusst im Klartext. Andere Aufgaben, die Akteninhalt brauchen, warten auf die nächste Sitzung.
 
-**Rückkehr und Tests.** Ein Rollback darf neue Datenformate nicht durch eine ältere Version überschreiben. Für ein Release sind mindestens ein alter Client am neuen Server, ein neuer Client mit alter Akte, unterbrochene Migration, konkurrierende Offline-Änderungen und die Wiederherstellung eines älteren Backups mit den zugehörigen Schlüsselversionen zu prüfen. Bei einem Fehler kann die Migration pausieren, während die letzte verifizierte Fassung erhalten bleibt.
+## 6. Mehrbenutzerbetrieb
 
-## 8. Betrieb und Rechtsrahmen in Österreich
+- Die **Registry** enthält nur Praxen, Logins (Benutzername, Login-Hash), Sitzungen und die Zuordnung öffentlicher Links zu einer Praxis.
+- Die **Praxisdatenbank** erhält eine Tabelle `users` mit Rolle, Status und verpacktem Praxisschlüssel je Benutzer sowie ein **Zugriffsprotokoll** (wer hat wann welche Akte gelesen oder geändert, ohne Inhalte).
+- **Rollen:** z. B. Praxisleitung (inkl. Benutzerverwaltung und Schlüssel), Therapeut/in (Akten und Rechnungen), Verwaltung (Termine und Rechnungen ohne Verlauf). Die Rechte prüft der Server in jedem Modus, auch bei `none`.
+- **Neuer Benutzer:** Ein Benutzer mit entsperrtem Praxisschlüssel verpackt ihn für den neuen Benutzer.
+- **Entzug:** Login sperren und Schlüsselkopie löschen. Was der Benutzer bereits gesehen oder exportiert hat, bleibt bei ihm. Bei Verdacht auf Missbrauch wird der Praxisschlüssel rotiert.
+- **MFA** ist im SaaS Pflicht und lokal sowie im Praxisnetz empfohlen.
 
-Die Praxis ist für die Patientenakte typischerweise datenschutzrechtlich Verantwortliche. Der SaaS-Betreiber ist bei weisungsgebundener Verarbeitung typischerweise Auftragsverarbeiter. Gesundheitsdaten, sichtbare Metadaten, Support, Unterauftragnehmer, Aufbewahrung, Export bei Vertragsende und Wiederherstellung gehören in das Betriebs- und Vertragskonzept. Für die Risikobeurteilung sind die Rechtsgrundlagen und die Erforderlichkeit einer Datenschutz-Folgenabschätzung je Verarbeitung zu prüfen. Für freiberufliche Physiotherapiepraxen sind die berufsrechtliche Dokumentation, die grundsätzlich mindestens zehnjährige Aufbewahrung und die Verschwiegenheit zu berücksichtigen. Elektronische Weitergaben, insbesondere an andere Gesundheitsdiensteanbieter, sind gesondert auf den Anwendungsbereich des GTelG zu prüfen. [DSGVO, insbesondere Art. 9, 28, 32–35](https://eur-lex.europa.eu/eli/reg/2016/679/oj?locale=de) · [MTD-Gesetz 2024](https://www.ris.bka.gv.at/eli/bgbl/I/2024/100) · [Gesundheitstelematikgesetz 2012](https://www.ris.bka.gv.at/eli/bgbl/I/2012/111)
+## 7. Rechnungsversand
 
-Für einen Vorfall muss der Betreiber ermitteln können, welche Mandanten, Metadaten, Geräte oder Schlüssel betroffen sind. Der Auftragsverarbeiter informiert betroffene Praxen unverzüglich. Die Praxis beurteilt Risiko, Behördenmeldung und gegebenenfalls Patienteninformation. Betriebsprotokolle sollen diese Prüfung ermöglichen und selbst frei von Akteninhalt, Schlüsseln und Zugriffstokens sein. Der Vorfallplan umfasst auch gesperrte Geräte, kompromittierte Release-Schlüssel und die Wiederherstellung aus Backups.
+1. Der Server erzeugt das Rechnungs-PDF und verschlüsselt es mit **AES-256 nach Revision 6** (PDF 2.0). PDFKit selbst bietet AES-256 nur in Revision 5 (`pdfVersion: '1.7ext3'`). Dort wird das Kennwort mit einem einzigen SHA-256-Durchlauf geprüft und lässt sich sehr schnell durchprobieren. Revision 5 kommt daher nicht infrage. Die Verschlüsselung erfolgt in einem zweiten Schritt mit einem Werkzeug, das Revision 6 beherrscht, etwa `qpdf --encrypt … 256`. Die Auswahl wird in Phase 5 getroffen.
+2. Das Öffnungskennwort erzeugt die Anwendung **zufällig**, etwa sechs Wörter aus einer Wortliste mit 7.776 Einträgen (rund 77 Bit). PDF-Kennwörter lassen sich offline durchprobieren, ein selbst gewähltes Kennwort ist daher zu schwach.
+3. Das Kennwort erhält der Patient **über einen anderen Kanal** (persönlich, telefonisch, SMS). Es erscheint nie in der Mail. Optional speichert die Anwendung ein Kennwort je Patient verschlüsselt in der Akte, damit Folgerechnungen dasselbe Kennwort verwenden.
+4. Zustellung wahlweise
+   - **als Anhang** über das SMTP-Konto der Praxis oder
+   - **als Download-Link**: zufälliges Token mit 256 Bit, in der Registry nur als Hash gespeichert (wie heute bei den Fragebogen-Links), gültig 24 Stunden, danach wird die Datei gelöscht. Optional mit Begrenzung der Abrufe.
+5. Absendername, Betreff und Dateiname sind **neutral**. Schon „Rechnung Psychotherapie“ verrät ein Behandlungsverhältnis.
 
-**Vor einer Pilotierung** braucht die Praxis Entscheidungen zur Desktop-Laufzeit, zu unterstützten Endgeräten, zur Freigabe weiterer Geräte, zur Prüfung von Einladungen, zur Schlüsselwiederherstellung, zu Offline-Konflikten und zu den sichtbaren Metadaten der Integrationen. Die Freigabe für echte Patientendaten setzt technische Prüfung des implementierten Verfahrens und eine rechtliche Bewertung der konkreten Betriebs- und Übermittlungswege voraus.
+Für Steuerberatung und Aufbewahrung gibt es einen Export im Klartext, der nur mit entsperrtem Praxisschlüssel und passender Rolle möglich ist und protokolliert wird.
+
+## 8. Schemamigrationen
+
+**Umgesetzt (Phase 1).** Registry und jede Praxisdatenbank tragen ihre Schemaversion in `PRAGMA user_version`. Die Migrationen liegen in [`db/registry-migrations.js`](db/registry-migrations.js) und [`db/tenant-migrations.js`](db/tenant-migrations.js) und werden von [`db/migrate.js`](db/migrate.js) ausgeführt:
+
+- Jede Migration läuft in einer eigenen Transaktion und erhöht die Version um genau eins. Schlägt sie fehl, bleibt die Datenbank auf dem vorherigen Stand.
+- Eine veröffentlichte Migration wird nicht mehr verändert. Änderungen kommen als neue Migration ans Ende.
+- Eine Datenbank mit höherer Version als bekannt wird nicht geöffnet. So kann eine ältere Programmversion nach einem Rollback keine neueren Daten beschädigen.
+- Migration 1 enthält das Ausgangsschema mit `IF NOT EXISTS` und die bisherigen Datenkorrekturen. Bestehende Installationen (Version 0) werden dadurch ohne Datenverlust übernommen.
+
+**Datenmigrationen mit Verschlüsselung.** Schemaänderungen laufen beim Öffnen der Datenbank. Änderungen an Inhalten verschlüsselter Felder, und der Wechsel zwischen `none` und `aead`, brauchen den Praxisschlüssel. Sie laufen daher als **Hintergrundjob nach dem Login** in kleinen Chargen mit gespeichertem Fortschritt je Praxis. Bis zum Abschluss muss der Code alte und neue Darstellung lesen können.
+
+**Speicherschicht.** Routen in `server.js` greifen nicht mehr direkt auf Tabellen zu, sondern über [`db/registry.js`](db/registry.js) und [`db/tenant.js`](db/tenant.js). Die Fachmodule (Bank, Fragebögen, Tarife, Rechnungen, Mail) enthalten noch eigenes SQL. Es wandert in Phase 2 in die Speicherschicht, wenn ihre Tabellen ohnehin umgebaut werden.
+
+## 9. Umsetzungsplan
+
+| Phase | Inhalt | Stand |
+|---|---|---|
+| 0 | Architektur festlegen (dieses Dokument) | erledigt |
+| 1 | Versionierte Migrationen, Speicherschicht für Registry und Routen in `server.js`, Tests | erledigt |
+| 2 | `records` in relationale Tabellen aufteilen, Revisionen, SQL der Fachmodule in die Speicherschicht, Klassifikation aller Spalten mit Test | offen |
+| 3 | Mehrere Benutzer: `users`, Rollen, Zugriffsprotokoll, MFA | offen |
+| 4 | Feldverschlüsselung mit `none`/`aead`, Schlüsselhierarchie, Entsperren beim Login, Wiederherstellungsschlüssel, Wechsel des Modus, Suchindizes, Versandaufträge | offen |
+| 5 | Verschlüsselte Rechnungs-PDFs und Download-Link | offen |
+| 6 | Betriebsprofile `local`/`lan`/`saas`, Demo nur ausdrücklich, Bindung an `127.0.0.1` für `local` | offen |
+| später | Entschlüsselung im Client für SaaS (Abschnitt 10), falls SaaS angeboten wird | zurückgestellt |
+
+Phase 3 ist auch ohne Verschlüsselung nutzbar, Phase 4 setzt die Benutzer aus Phase 3 voraus. Jede Phase muss im Modus `none` vollständig funktionieren.
+
+## 10. Späterer Ausbau: Entschlüsselung im Client für SaaS
+
+Soll der SaaS-Betreiber technisch keine Akten lesen können, wandert die Entschlüsselung in einen **signierten Desktop-Client** (z. B. Tauri oder Electron). Der Server speichert dann nur noch und prüft Rechte. Dank des gemeinsamen Speicherformats und der getrennten Fachlogik ändert sich dabei vor allem, *wo* entschlüsselt wird. Vor diesem Ausbau sind folgende Punkte zu lösen:
+
+- **Vertrauen in den Client.** Updates werden gegen einen mitgelieferten Prüfschlüssel geprüft. Release-Infrastruktur und Signierschlüssel sind vom SaaS-Betrieb getrennt. Eine reine Browser-App würde dem jeweils ausgelieferten Code vertrauen und genügt nicht.
+- **Fachlogik im Client.** PDF, OCR, Tarife, Bankabgleich und Dashboard laufen auf dem entsperrten Praxisgerät. Die Rechnungsnummer vergibt weiterhin der Server atomar über eine eindeutige Vorgangs-ID.
+- **Patientenfragebogen ohne laufenden Client.** Der Patientenbrowser verschlüsselt Antworten mit einem Einmalschlüssel, der mit dem öffentlichen Empfangsschlüssel der Praxis verpackt wird. Die Echtheit dieses Schlüssels muss unabhängig vom API-Server nachweisbar sein, etwa über eine vom Praxis-Client signierte Einladung.
+- **Versand bei geschlossenem Client.** Der Client legt fertig verschlüsselte Exporte und Versandaufträge ab, die der Server zu einem festgelegten Zeitpunkt zustellt.
+- **Mehrere Geräte und Offline-Betrieb.** Gerätefreigabe, pro Gerät verpackte Schlüssel, Änderungen nur gegen die erwartete Revision, Konfliktauflösung nach dem Entschlüsseln.
+- **Umstellung bestehender Praxen.** Backup mit Wiederherstellungstest, Einrichtung der Schlüssel, Übernahme durch einen autorisierten Client, Abgleich und erst danach Umschaltung. Frühere Klartextbestände in SQLite-, WAL- und Backup-Dateien erhalten einen dokumentierten Umgang unter Beachtung der Aufbewahrungspflichten.
+
+## 11. Betrieb und Rechtsrahmen in Österreich
+
+Die Praxis ist für die Patientenakte typischerweise datenschutzrechtlich Verantwortliche. Ein SaaS-Betreiber ist bei weisungsgebundener Verarbeitung typischerweise Auftragsverarbeiter. Gesundheitsdaten, sichtbare Metadaten, Support, Unterauftragnehmer, Aufbewahrung, Export bei Vertragsende und Wiederherstellung gehören in das Betriebs- und Vertragskonzept. Für die Risikobeurteilung sind die Rechtsgrundlagen und die Erforderlichkeit einer Datenschutz-Folgenabschätzung je Verarbeitung zu prüfen. Für freiberufliche Physiotherapiepraxen sind die berufsrechtliche Dokumentation, die grundsätzlich mindestens zehnjährige Aufbewahrung und die Verschwiegenheit zu berücksichtigen. Elektronische Weitergaben, insbesondere an andere Gesundheitsdiensteanbieter, sind gesondert auf den Anwendungsbereich des GTelG zu prüfen. [DSGVO, insbesondere Art. 9, 28, 32–35](https://eur-lex.europa.eu/eli/reg/2016/679/oj?locale=de) · [MTD-Gesetz 2024](https://www.ris.bka.gv.at/eli/bgbl/I/2024/100) · [Gesundheitstelematikgesetz 2012](https://www.ris.bka.gv.at/eli/bgbl/I/2012/111)
+
+Weil im SaaS mit Entschlüsselung auf dem Server der Betreiber technisch Zugriff auf Klartext hätte, sind dort Zugriffstrennung, Protokollierung, Vier-Augen-Prinzip bei Deployments und ein vertraglich geregelter Supportzugang besonders wichtig. Ob dieses Modell für die Verschwiegenheitspflichten der jeweiligen Berufsgruppe ausreicht, ist vor einem SaaS-Angebot rechtlich zu prüfen.
+
+Für einen Vorfall muss der Betreiber ermitteln können, welche Mandanten, Metadaten, Geräte oder Schlüssel betroffen sind. Der Auftragsverarbeiter informiert betroffene Praxen unverzüglich. Die Praxis beurteilt Risiko, Behördenmeldung und gegebenenfalls Patienteninformation. Betriebsprotokolle sollen diese Prüfung ermöglichen und selbst frei von Akteninhalt, Schlüsseln und Zugriffstokens sein.
+
+Die Freigabe für echte Patientendaten setzt eine technische Prüfung des implementierten Verfahrens und eine rechtliche Bewertung der konkreten Betriebs- und Übermittlungswege voraus.

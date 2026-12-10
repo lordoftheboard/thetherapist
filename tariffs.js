@@ -2,25 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {sessionDurations,isDocumentedSession} from './invoice-units.js';
 import {therapyTypes,defaultTherapyType,houseVisitType} from './tariff-types.js';
 
-export const tariffSchema=`
-  CREATE TABLE IF NOT EXISTS billing_rates (
-    id TEXT PRIMARY KEY, therapy TEXT NOT NULL, duration INTEGER NOT NULL, starts TEXT NOT NULL, cents INTEGER NOT NULL,
-    UNIQUE(therapy,duration,starts)
-  );
-`;
 export class TariffError extends Error{}
-const initialRates=[
-  ['preset-physio-30','physio',30,5000],
-  ['preset-physio-45','physio',45,8000],
-  ['preset-neuro-60','neuro',60,10000],
-  ['preset-house','house',0,2500]
-];
-
-export function seedRates(db){
-  const put=db.prepare("INSERT OR IGNORE INTO billing_rates VALUES (?,?,?,'2024-01-01',?)");
-  for(const rate of initialRates)put.run(...rate);
-}
-
 const sameSessions=(ids,old)=>ids.length===(old?.sessionIds||[]).length&&ids.every(id=>old.sessionIds.includes(id));
 export function retainedPositions(old,patient,ids){
   return old?.patient===patient&&old.status!=='Entwurf'&&sameSessions(ids,old)?old.positions:undefined;

@@ -3,19 +3,6 @@ import {createInvoicePdf,invoicePresentation,sendInlinePdf} from './invoice-pdf.
 import {isDraftInvoice} from './invoice-units.js';
 import {allowedRecipients,cleanEmail,sameEmail,validEmail} from './mail-policy.js';
 
-export const fakeMailSchema=`
-  CREATE TABLE IF NOT EXISTS sent_mail (
-    id TEXT PRIMARY KEY, invoice TEXT NOT NULL, number TEXT NOT NULL,
-    recipient TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
-    sentAt TEXT NOT NULL, filename TEXT NOT NULL, pdf BLOB NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS sent_mail_order ON sent_mail(sentAt DESC);
-  CREATE TABLE IF NOT EXISTS mail_delivery (
-    id TEXT PRIMARY KEY REFERENCES sent_mail(id) ON DELETE CASCADE,
-    sender TEXT NOT NULL, mode TEXT NOT NULL, state TEXT NOT NULL
-  );
-`;
-
 const metadata='m.id,m.invoice,m.number,m.recipient,m.subject,m.sentAt,m.filename,d.sender,COALESCE(d.mode,\'test\') AS mode';
 const outbox='FROM sent_mail m LEFT JOIN mail_delivery d ON d.id=m.id';
 const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
