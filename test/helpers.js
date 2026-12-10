@@ -83,7 +83,8 @@ export function client(base){
     get: (path, headers) => request('GET', path, undefined, headers),
     post: (path, body, headers) => request('POST', path, body ?? {}, headers),
     put: (path, body) => request('PUT', path, body ?? {}),
-    delete: path => request('DELETE', path)
+    delete: path => request('DELETE', path),
+    cookie: () => cookie
   };
 }
 

@@ -9,7 +9,7 @@ import {isDraftInvoice,invoicedSessionIds,draftSessionIds,isDocumentedSession,se
 import {normalizeIban,validIban,registerBanking} from './banking.js';
 import {registerPublicQuestionnaires, registerPrivateQuestionnaires} from './questionnaires.js';
 import {openRegistry} from './db/registry.js';
-import {tenantPool,records as recordStore,settings,patientPhotos,sessionPhotos,anamnesisScans,shipments} from './db/tenant.js';
+import {tenantPool,records as recordStore,RevisionConflictError,settings,patientPhotos,sessionPhotos,anamnesisScans,shipments} from './db/tenant.js';
 import express from 'express';
 import {randomUUID, randomBytes, scryptSync, timingSafeEqual, createHash} from 'node:crypto';
 import {mkdirSync, existsSync} from 'node:fs';
@@ -188,6 +188,10 @@ app.post('/api/records/:type',(req,res)=>{
   const old=req.body.id ? get(req.db,type,String(req.body.id)) : null;
   if(req.body.id && !old) return res.sendStatus(404);
   if(type==='invoices'&&old&&!isDraftInvoice(old))return res.status(409).json({error:'Ausgestellte Rechnungen können nicht bearbeitet werden.'});
+  // Schickt der Client die Revision mit, auf der seine Änderung beruht, wird nur
+  // gespeichert, wenn der Datensatz seitdem unverändert ist.
+  const revision=old&&req.body.revision!==undefined&&req.body.revision!==null?Number(req.body.revision):undefined;
+  if(revision!==undefined&&revision!==old.revision)return res.status(409).json({error:new RevisionConflictError().message});
   const record={id:old?.id||randomUUID()};
   const addressLimits={street:160,postcode:20,city:100,country:100};
   for(const field of fields[type]) {
@@ -274,7 +278,7 @@ app.post('/api/records/:type',(req,res)=>{
       }
       if(!Number.isFinite(record.amount)||record.amount<=0||record.amount>1000000)throw new TariffError('Der Rechnungsbetrag ist ungültig.');
       record.amount=Math.round(record.amount*100)/100;
-      save(req.db,type,record);
+      save(req.db,type,record,{expectedRevision:revision});
       req.db.exec('COMMIT');
       return res.json(record);
     }catch(error){
@@ -298,11 +302,11 @@ app.post('/api/records/:type',(req,res)=>{
         req.db.exec('ROLLBACK');
         return res.status(409).json({error:'Dieses Zeitfenster ist bereits belegt. Wähle eine andere Uhrzeit.'});
       }
-      save(req.db,type,record);
+      save(req.db,type,record,{expectedRevision:revision});
       req.db.exec('COMMIT');
     }catch(error){req.db.exec('ROLLBACK');throw error;}
   }else{
-    save(req.db,type,record);
+    save(req.db,type,record,{expectedRevision:revision});
   }
   res.json(record);
 });
@@ -525,6 +529,7 @@ app.use((error,req,res,next)=>{
   if(res.headersSent) return next(error);
   if(error.type==='entity.too.large'&&req.path.startsWith('/api/banking/')) return res.status(413).json({error:'Die CSV-Datei darf höchstens 5 MB groß sein.'});
   if(error.type==='entity.too.large') return res.status(413).json({error:'Die Datei ist zu groß. Scanbilder dürfen bis zu 7 MB groß sein.'});
+  if(error instanceof RevisionConflictError) return res.status(409).json({error:error.message});
   if(error.status===400) return res.status(400).json({error:'Ungültige Anfrage.'});
   res.status(500).json({error:'Die Anfrage konnte nicht abgeschlossen werden.'});
 });

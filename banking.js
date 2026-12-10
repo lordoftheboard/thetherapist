@@ -2,6 +2,8 @@ import {isIssuedInvoice,receivableInvoices,compareInvoicesDescending} from './in
 import {createHash,randomUUID} from 'node:crypto';
 import {parse} from 'csv-parse/sync';
 import express from 'express';
+import {bankAccounts,bankBookings,bankAssignments} from './db/banking.js';
+import {records as recordStore} from './db/records.js';
 
 const formats=['bawag','erste','other'];
 const countryLengths={AT:20,DE:22,CH:21,LI:21,IT:27,FR:27,BE:16,NL:18,ES:24,SK:24,CZ:24,SI:19,HU:28,PL:28,GB:22,IE:22,RO:24,HR:21};
@@ -151,7 +153,7 @@ function matchingName(patientName,booking){
 
 function reportsFor(db,records,withSource=false){
   const patients=records(db,'patients'), invoices=records(db,'invoices');
-  const accountNames=new Map(db.prepare('SELECT id,label FROM bank_accounts').all().map(row=>[row.id,row.label]));
+  const accountNames=bankAccounts.labels(db);
   const byIban=new Map(), byNumber=new Map();
   for(const patient of patients){
     if(!patient.iban)continue;
@@ -166,12 +168,8 @@ function reportsFor(db,records,withSource=false){
   }
   const reports=new Map(patients.map(patient=>[patient.id,{id:patient.id,name:patient.name,iban:patient.iban||'',openCents:0,openCount:0,invoices:[],bookings:[]}]));
   const unmatched=[];
-  const bookings=db.prepare(`SELECT b.account,b.fingerprint,b.occurrence,b.body,
-    a.account IS NOT NULL AS overridden,a.patient
-    FROM bank_bookings b LEFT JOIN bank_patient_assignments a USING(account,fingerprint,occurrence)
-    ORDER BY b.date,b.rowid`).all();
-  for(const row of bookings){
-    const {sourceCells,...fields}=JSON.parse(row.body);
+  for(const row of bankBookings.withAssignments(db)){
+    const {sourceCells,...fields}=row.booking;
     const booking={...fields,id:row.fingerprint+':'+row.occurrence,account:row.account,accountLabel:accountNames.get(row.account),allocations:[]};
     if(withSource)booking.sourceCells=sourceCells;
     if(row.overridden){
@@ -250,7 +248,7 @@ function bookingKey({account,booking}={}){
 
 export function registerBanking(app,records){
   app.get('/api/banking/accounts',(req,res)=>{
-    const accounts=req.db.prepare('SELECT * FROM bank_accounts ORDER BY label').all();
+    const accounts=bankAccounts.list(req.db);
     if(req.query.only==='1')return res.json({accounts});
     const {unmatched}=reportsFor(req.db,records);
     res.json({accounts,unmatched:unmatched.slice(0,100),unmatchedCount:unmatched.length});
@@ -259,19 +257,19 @@ export function registerBanking(app,records){
     const {id,bank}=req.body||{};
     const label=String(req.body?.label||'').trim(),iban=normalizeIban(req.body?.iban);
     if(!label||label.length>120||!formats.includes(bank)||!validIban(iban))return res.status(400).json({error:'Bitte Kontoname, Bank und eine gültige IBAN angeben.'});
-    const old=id&&req.db.prepare('SELECT * FROM bank_accounts WHERE id=?').get(id);
+    const old=id&&bankAccounts.get(req.db,id);
     if(id&&!old)return res.sendStatus(404);
-    if(old&&old.iban!==iban&&req.db.prepare('SELECT 1 FROM bank_bookings WHERE account=? LIMIT 1').get(id)){
+    if(old&&old.iban!==iban&&bankAccounts.hasBookings(req.db,id)){
       return res.status(409).json({error:'Für dieses Konto gibt es Importe. Lege für eine andere IBAN ein neues Konto an.'});
     }
-    if(req.db.prepare('SELECT 1 FROM bank_accounts WHERE iban=? AND id<>?').get(iban,id||''))return res.status(409).json({error:'Dieses Praxiskonto ist bereits hinterlegt.'});
+    if(bankAccounts.ibanTaken(req.db,iban,id||''))return res.status(409).json({error:'Dieses Praxiskonto ist bereits hinterlegt.'});
     const account={id:id||randomUUID(),label,bank,iban};
-    req.db.prepare('INSERT INTO bank_accounts VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label, bank=excluded.bank, iban=excluded.iban').run(account.id,label,bank,iban);
+    bankAccounts.put(req.db,account);
     res.json(account);
   });
   app.post('/api/banking/accounts/:id/import',express.raw({type:'text/csv',limit:'5mb'}),(req,res)=>{
     const db=req.db;
-    const account=db.prepare('SELECT * FROM bank_accounts WHERE id=?').get(req.params.id);
+    const account=bankAccounts.get(db,req.params.id);
     if(!account)return res.sendStatus(404);
     if(!Buffer.isBuffer(req.body)||!req.body.length)return res.status(400).json({error:'Bitte eine CSV-Datei auswählen.'});
     let result,invalidRows;
@@ -279,18 +277,13 @@ export function registerBanking(app,records){
     catch(cause){return res.status(400).json({error:cause.message||'Die CSV-Datei konnte nicht gelesen werden.'});}
     if(!result.length)return res.status(400).json({error:'Keine gültigen Buchungszeilen in der Datei gefunden.'});
     const occurrences=new Map();
-    const insert=db.prepare('INSERT OR IGNORE INTO bank_bookings VALUES (?,?,?,?,?)');
-    const backfill=db.prepare(`UPDATE bank_bookings SET body=json_set(body,'$.sourceCells',json(?))
-      WHERE account=? AND fingerprint=? AND occurrence=? AND json_type(body,'$.sourceCells') IS NULL`);
     let imported=0;
     db.exec('BEGIN IMMEDIATE');
     try{
       for(const {fingerprint,external,...booking} of result){
         const occurrence=external?1:(occurrences.get(fingerprint)||0)+1;
         occurrences.set(fingerprint,occurrence);
-        const changes=insert.run(account.id,fingerprint,occurrence,booking.date,JSON.stringify({...booking,external})).changes;
-        imported+=changes;
-        if(!changes)backfill.run(JSON.stringify(booking.sourceCells),account.id,fingerprint,occurrence);
+        if(bankBookings.importBooking(db,account.id,fingerprint,occurrence,booking.date,{...booking,external},booking.sourceCells))imported++;
       }
       db.exec('COMMIT');
     }catch(error){db.exec('ROLLBACK');throw error;}
@@ -340,12 +333,10 @@ export function registerBanking(app,records){
       keys.set(JSON.stringify(key),key);
     }
     const db=req.db;
-    const remove=db.prepare(`DELETE FROM bank_bookings WHERE account=? AND fingerprint=? AND occurrence=?
-      AND json_extract(body,'$.cents')>0`);
     db.exec('BEGIN IMMEDIATE');
     try{
       for(const key of keys.values()){
-        if(!remove.run(...key).changes){
+        if(!bankBookings.removeReceipt(db,...key)){
           db.exec('ROLLBACK');
           return res.status(409).json({error:'Mindestens ein Zahlungseingang ist nicht mehr verfügbar. Bitte aktualisiere die Liste.'});
         }
@@ -363,16 +354,15 @@ export function registerBanking(app,records){
     const db=req.db;
     db.exec('BEGIN IMMEDIATE');
     try{
-      const row=db.prepare('SELECT body FROM bank_bookings WHERE account=? AND fingerprint=? AND occurrence=?').get(...key);
-      if(!row||JSON.parse(row.body).cents<=0){
+      const booking=bankBookings.get(db,...key);
+      if(!booking||booking.cents<=0){
         db.exec('ROLLBACK');return res.status(404).json({error:'Zahlungseingang nicht gefunden.'});
       }
-      if(action==='assign'&&!db.prepare("SELECT 1 FROM records WHERE type='patients' AND id=?").get(patient)){
+      if(action==='assign'&&!recordStore.exists(db,'patients',patient)){
         db.exec('ROLLBACK');return res.status(400).json({error:'Bitte einen gültigen Patienten auswählen.'});
       }
-      if(action==='automatic')db.prepare('DELETE FROM bank_patient_assignments WHERE account=? AND fingerprint=? AND occurrence=?').run(...key);
-      else db.prepare(`INSERT INTO bank_patient_assignments VALUES (?,?,?,?)
-        ON CONFLICT(account,fingerprint,occurrence) DO UPDATE SET patient=excluded.patient`).run(...key,action==='assign'?patient:null);
+      if(action==='automatic')bankAssignments.clear(db,...key);
+      else bankAssignments.set(db,...key,action==='assign'?patient:null);
       db.exec('COMMIT');
       res.json({ok:true});
     }catch(error){db.exec('ROLLBACK');throw error;}

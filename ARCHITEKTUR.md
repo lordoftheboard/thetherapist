@@ -11,7 +11,7 @@ Dieses Dokument beschreibt die Zielarchitektur, die getroffenen Entscheidungen u
 | Betriebsarten | Ein Programm, drei Betriebsprofile: `local`, `lan`, `saas` (Abschnitt 2). |
 | Mandantentrennung | Eine SQLite-Datei je Praxis, dazu eine zentrale Registry ohne Patientendaten. |
 | Datenbank | SQLite in allen Betriebsarten. Der Zugriff läuft über eine Speicherschicht, damit Postgres später möglich bleibt. |
-| Datenmodell | Relational mit eigenen Tabellen je Fachobjekt. Die heutige Sammeltabelle `records` wird aufgelöst. |
+| Datenmodell | Relational mit eigenen Tabellen je Fachobjekt, Fremdschlüsseln und einer Revision je Datensatz. |
 | Verschlüsselung | Auf Feldebene, nur für sensible Felder, über ein einheitliches Speicherformat mit den Modi `none` und `aead`. |
 | Ort der Entschlüsselung | **Auf dem Server**, mit Schlüsseln, die nur mit dem Passwort eines Benutzers geöffnet werden (Abschnitt 3). |
 | Pflicht zur Verschlüsselung | `local` und `lan`: wählbar. `saas`: immer aktiv. |
@@ -71,7 +71,7 @@ Die Fachlogik (PDF-Erzeugung, Tarife, Rechnungsstatus, Bankabgleich, Dashboard, 
 
 ## 4. Datenmodell und Feldklassifikation
 
-Jede Spalte wird im Code einer von drei Klassen zugeordnet. Ein Test schlägt fehl, wenn eine neue Spalte keine Klasse hat.
+Jede Spalte wird in [`db/schema.js`](db/schema.js) einer von drei Klassen zugeordnet. [`test/schema.test.js`](test/schema.test.js) schlägt fehl, wenn eine Tabelle oder Spalte keine Klasse hat.
 
 | Klasse | Inhalt | Speicherung |
 |---|---|---|
@@ -88,7 +88,9 @@ Leicht zu übersehen sind:
 
 **Folgen für das relationale Modell.** Auf verschlüsselten Feldern kann SQLite nicht filtern, sortieren, summieren oder Eindeutigkeit prüfen. Beträge für Auswertungen bleiben deshalb als Strukturdaten im Klartext, oder die Auswertung läuft nach dem Entschlüsseln. Für exakte Suche, etwa die IBAN beim Bankabgleich, gibt es einen **Suchindex** aus einem HMAC mit eigenem Schlüssel. Volltextsuche läuft über die entschlüsselten Daten im Arbeitsspeicher.
 
-Jede Tabelle mit veränderlichen Fachdaten erhält eine **Revision**. Der Server akzeptiert eine Änderung nur gegen die erwartete Revision. Das verhindert, dass sich mehrere Benutzer gegenseitig überschreiben, und ist später die Grundlage für die Synchronisierung.
+Patienten, Termine, Verlaufseinträge und Rechnungen haben eine **Revision**, die bei jeder Änderung steigt. Schickt der Client die Revision mit, auf der seine Änderung beruht, speichert der Server nur, wenn der Datensatz seitdem unverändert ist, sonst antwortet er mit 409. Das Frontend schickt die Revision bereits mit, weil seine Formulare den gelesenen Datensatz übernehmen. Das verhindert, dass sich mehrere Benutzer gegenseitig überschreiben, und ist später die Grundlage für die Synchronisierung.
+
+**Aufbau seit Migration 2.** Die frühere Sammeltabelle `records` (eine JSON-Spalte für alles) ist aufgelöst in `patients`, `appointments`, `findings`, `invoices`, `invoice_sessions` und `invoice_positions`. Abhängige Daten (Fotos, SMS-Status, Fragebögen, Einladungen, Rechnungsdokumente) verweisen per Fremdschlüssel darauf und werden beim Löschen mitgelöscht. Beträge stehen in Cent. Die API liefert weiterhin dieselben Objekte wie zuvor, die Zuordnung liegt in [`db/entities.js`](db/entities.js). Felder aus Altbeständen ohne eigene Spalte bleiben in der Spalte `legacy` erhalten. Die Umstellung bricht ohne Änderungen ab, wenn sie verwaiste Datensätze findet, etwa einen Termin ohne Patient.
 
 ## 5. Verschlüsselung auf Feldebene
 
@@ -161,7 +163,7 @@ Für Steuerberatung und Aufbewahrung gibt es einen Export im Klartext, der nur m
 
 **Datenmigrationen mit Verschlüsselung.** Schemaänderungen laufen beim Öffnen der Datenbank. Änderungen an Inhalten verschlüsselter Felder, und der Wechsel zwischen `none` und `aead`, brauchen den Praxisschlüssel. Sie laufen daher als **Hintergrundjob nach dem Login** in kleinen Chargen mit gespeichertem Fortschritt je Praxis. Bis zum Abschluss muss der Code alte und neue Darstellung lesen können.
 
-**Speicherschicht.** Routen in `server.js` greifen nicht mehr direkt auf Tabellen zu, sondern über [`db/registry.js`](db/registry.js) und [`db/tenant.js`](db/tenant.js). Die Fachmodule (Bank, Fragebögen, Tarife, Rechnungen, Mail) enthalten noch eigenes SQL. Es wandert in Phase 2 in die Speicherschicht, wenn ihre Tabellen ohnehin umgebaut werden.
+**Speicherschicht.** Sämtliches SQL liegt im Verzeichnis [`db/`](db): Registry, Datensätze mit Revisionen, Bank, Tarife und Rechnungsnummern, Mail-Ausgang, Fragebögen. Routen und Fachmodule rufen nur diese Funktionen auf. An dieser Stelle setzt in Phase 4 die Feldverschlüsselung an.
 
 ## 9. Umsetzungsplan
 
@@ -169,7 +171,7 @@ Für Steuerberatung und Aufbewahrung gibt es einen Export im Klartext, der nur m
 |---|---|---|
 | 0 | Architektur festlegen (dieses Dokument) | erledigt |
 | 1 | Versionierte Migrationen, Speicherschicht für Registry und Routen in `server.js`, Tests | erledigt |
-| 2 | `records` in relationale Tabellen aufteilen, Revisionen, SQL der Fachmodule in die Speicherschicht, Klassifikation aller Spalten mit Test | offen |
+| 2 | `records` in relationale Tabellen aufteilen, Revisionen, SQL der Fachmodule in die Speicherschicht, Klassifikation aller Spalten mit Test | erledigt |
 | 3 | Mehrere Benutzer: `users`, Rollen, Zugriffsprotokoll, MFA | offen |
 | 4 | Feldverschlüsselung mit `none`/`aead`, Schlüsselhierarchie, Entsperren beim Login, Wiederherstellungsschlüssel, Wechsel des Modus, Suchindizes, Versandaufträge | offen |
 | 5 | Verschlüsselte Rechnungs-PDFs und Download-Link | offen |
@@ -177,6 +179,13 @@ Für Steuerberatung und Aufbewahrung gibt es einen Export im Klartext, der nur m
 | später | Entschlüsselung im Client für SaaS (Abschnitt 10), falls SaaS angeboten wird | zurückgestellt |
 
 Phase 3 ist auch ohne Verschlüsselung nutzbar, Phase 4 setzt die Benutzer aus Phase 3 voraus. Jede Phase muss im Modus `none` vollständig funktionieren.
+
+**Vor Phase 4 noch zu erledigen** (beim Aufteilen der Tabellen aufgefallen):
+
+- Das Google-OAuth-Token liegt in `settings` und muss in eine eigene Tabelle für Geheimnisse umziehen.
+- Der Betrag einer Bankbuchung wird per `json_extract` aus dem sensiblen `body` gefiltert. Er braucht eine eigene Strukturspalte.
+- `session_photos` hängt über `(type, entry)` an Terminen oder Verlaufseinträgen und hat deshalb keinen Fremdschlüssel. Das Löschen erledigt die Speicherschicht ausdrücklich.
+- Die Bank-Zuordnungstabellen verweisen ohne Fremdschlüssel auf Patienten, Rechnungen und Sitzungen. Das ist gewollt: Eine Zuordnung zu einem gelöschten Patienten erscheint als nicht zugeordnet.
 
 ## 10. Späterer Ausbau: Entschlüsselung im Client für SaaS
 

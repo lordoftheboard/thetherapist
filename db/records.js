@@ -1,0 +1,109 @@
+// Patienten, Termine, Verlaufseinträge und Rechnungen.
+// Jeder Datensatz hat eine Revision, die bei jeder Änderung um eins steigt.
+import {entities,positionFields,fromRow,readFields,writeFields,legacyFields} from './entities.js';
+import {savepoint} from './transaction.js';
+
+export class RevisionConflictError extends Error{
+  constructor(){
+    super('Der Eintrag wurde zwischenzeitlich geändert. Bitte lade die Seite neu und versuche es erneut.');
+    this.status=409;
+  }
+}
+
+function entityFor(type){
+  const entity=entities[type];
+  if(!entity)throw Error('Unbekannter Datensatztyp: '+type);
+  return entity;
+}
+
+function attachInvoiceChildren(db,invoices){
+  if(!invoices.length)return invoices;
+  const byId=new Map(invoices.map(invoice=>[invoice.id,invoice]));
+  for(const invoice of invoices)invoice.sessionIds=[];
+  const single=invoices.length===1;
+  const where=single?' WHERE invoice=?':'';
+  const args=single?[invoices[0].id]:[];
+  for(const row of db.prepare('SELECT invoice,session FROM invoice_sessions'+where+' ORDER BY invoice,position').all(...args)){
+    byId.get(row.invoice)?.sessionIds.push(row.session);
+  }
+  for(const row of db.prepare('SELECT * FROM invoice_positions'+where+' ORDER BY invoice,position').all(...args)){
+    const invoice=byId.get(row.invoice);
+    if(!invoice)continue;
+    (invoice.positions??=[]).push(readFields(positionFields,row));
+  }
+  return invoices;
+}
+
+function writeInvoiceChildren(db,invoice){
+  db.prepare('DELETE FROM invoice_sessions WHERE invoice=?').run(invoice.id);
+  db.prepare('DELETE FROM invoice_positions WHERE invoice=?').run(invoice.id);
+  const session=db.prepare('INSERT INTO invoice_sessions (invoice,position,session) VALUES (?,?,?)');
+  (invoice.sessionIds||[]).forEach((id,index)=>session.run(invoice.id,index,String(id)));
+  const position=db.prepare(`INSERT INTO invoice_positions (invoice,position,${positionFields.map(([,column])=>column).join(',')})
+    VALUES (?,?,${positionFields.map(()=>'?').join(',')})`);
+  (invoice.positions||[]).forEach((unit,index)=>position.run(invoice.id,index,...writeFields(positionFields,unit)));
+}
+
+export const records={
+  all(db,type){
+    const entity=entityFor(type);
+    const rows=db.prepare(`SELECT * FROM ${entity.table} ORDER BY id`).all().map(row=>fromRow(entity,row));
+    return type==='invoices'?attachInvoiceChildren(db,rows):rows;
+  },
+  get(db,type,id){
+    const entity=entityFor(type);
+    const row=db.prepare(`SELECT * FROM ${entity.table} WHERE id=?`).get(id);
+    if(!row)return null;
+    const object=fromRow(entity,row);
+    return type==='invoices'?attachInvoiceChildren(db,[object])[0]:object;
+  },
+  exists(db,type,id){
+    return Boolean(db.prepare(`SELECT 1 FROM ${entityFor(type).table} WHERE id=?`).get(id));
+  },
+  // Speichert einen Datensatz und setzt data.revision auf die neue Revision.
+  // Mit expectedRevision wird nur gespeichert, wenn der Datensatz seitdem
+  // nicht geändert wurde; sonst RevisionConflictError.
+  save(db,type,data,{expectedRevision}={}){
+    const entity=entityFor(type);
+    const columns=entity.fields.map(([,column])=>column);
+    const values=[...writeFields(entity.fields,data),legacyFields(entity,data)];
+    return savepoint(db,()=>{
+      const current=db.prepare(`SELECT revision FROM ${entity.table} WHERE id=?`).get(data.id);
+      if(expectedRevision!==undefined&&current?.revision!==expectedRevision)throw new RevisionConflictError();
+      if(current){
+        db.prepare(`UPDATE ${entity.table} SET ${columns.map(column=>column+'=?').join(',')},legacy=?,revision=revision+1 WHERE id=?`)
+          .run(...values,data.id);
+        data.revision=current.revision+1;
+      }else{
+        db.prepare(`INSERT INTO ${entity.table} (id,${columns.join(',')},legacy,revision) VALUES (?,${columns.map(()=>'?').join(',')},?,1)`)
+          .run(data.id,...values);
+        data.revision=1;
+      }
+      if(type==='invoices')writeInvoiceChildren(db,data);
+      return data;
+    });
+  },
+  // Verlaufseinträge oder Rechnungen verhindern das Löschen einer Akte.
+  patientHasHistory(db,patient){
+    return Boolean(db.prepare('SELECT 1 FROM findings WHERE patient=? UNION ALL SELECT 1 FROM invoices WHERE patient=? LIMIT 1').get(patient,patient));
+  },
+  // Löscht einen Datensatz samt abhängiger Daten. Abhängige Tabellen mit
+  // Fremdschlüssel werden von SQLite mitgelöscht (ON DELETE CASCADE).
+  // Die fachlichen Prüfungen erfolgen vorher in der Route.
+  remove(db,type,id){
+    const entity=entityFor(type);
+    savepoint(db,()=>{
+      if(type==='patients'){
+        // Fotos zu Terminen hängen nur über (type,entry) am Termin.
+        db.prepare(`DELETE FROM session_photos WHERE type='appointments' AND entry IN (SELECT id FROM appointments WHERE patient=?)`).run(id);
+        // Tabelle aus einer frühen Version, die nicht in jeder Datenbank existiert.
+        if(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='anamnesis_templates'").get()){
+          db.prepare('DELETE FROM anamnesis_templates WHERE patient=?').run(id);
+        }
+      }
+      if(type==='appointments'||type==='findings')db.prepare('DELETE FROM session_photos WHERE type=? AND entry=?').run(type,id);
+      if(type==='invoices')db.prepare('DELETE FROM bank_prepayments WHERE invoice=?').run(id);
+      db.prepare(`DELETE FROM ${entity.table} WHERE id=?`).run(id);
+    });
+  }
+};

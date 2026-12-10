@@ -1,0 +1,22 @@
+// Mail-Ausgang für Rechnungen: Archiv (sent_mail) und Zustellstatus (mail_delivery).
+
+const metadata='m.id,m.invoice,m.number,m.recipient,m.subject,m.sentAt,m.filename,d.sender,COALESCE(d.mode,\'test\') AS mode';
+const outbox='FROM sent_mail m LEFT JOIN mail_delivery d ON d.id=m.id';
+const delivered="(d.state IS NULL OR d.state='sent')";
+
+export const mail={
+  // Nachricht mit Text und Zustellstatus, unabhängig vom Status.
+  find:(db,id)=>db.prepare('SELECT '+metadata+',m.body,d.state '+outbox+' WHERE m.id=?').get(id),
+  // Legt Nachricht und Zustellstatus an; false, wenn die ID schon vergeben ist.
+  record(db,{id,invoice,number,recipient,subject,body,sentAt,filename,pdf},{sender,mode,state}){
+    const inserted=db.prepare(`INSERT INTO sent_mail (id,invoice,number,recipient,subject,body,sentAt,filename,pdf)
+      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
+      .run(id,invoice,number,recipient,subject,body,sentAt,filename,pdf).changes>0;
+    if(inserted)db.prepare('INSERT INTO mail_delivery VALUES (?,?,?,?)').run(id,sender,mode,state);
+    return inserted;
+  },
+  setState:(db,id,state)=>db.prepare('UPDATE mail_delivery SET state=? WHERE id=?').run(state,id),
+  delivered:db=>db.prepare('SELECT '+metadata+' '+outbox+' WHERE '+delivered+' ORDER BY m.sentAt DESC,m.rowid DESC').all(),
+  deliveredMessage:(db,id)=>db.prepare('SELECT '+metadata+',m.body '+outbox+' WHERE m.id=? AND '+delivered).get(id),
+  deliveredPdf:(db,id)=>db.prepare('SELECT m.filename,m.pdf '+outbox+' WHERE m.id=? AND '+delivered).get(id)
+};

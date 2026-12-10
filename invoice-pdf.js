@@ -4,6 +4,7 @@ import PDFDocument from 'pdfkit';
 import sharp from 'sharp';
 import {normalizeIban,validIban} from './banking.js';
 import {invoicePositions} from './tariff-types.js';
+import {invoiceDocuments} from './db/billing.js';
 
 const settingsKey='invoice-presentation';
 const formatDate=date=>date?.split('-').reverse().join('.')||'';
@@ -75,8 +76,7 @@ async function prepareSettingsImage(value,label,maxMb,width,height){
 }
 
 export function createInvoicePdf(db,invoice,account,{get,setting}){
-  const stored=db.prepare('SELECT presentation FROM invoice_documents WHERE id=?').get(invoice.id);
-  const presentation=stored?JSON.parse(stored.presentation):{
+  const presentation=invoiceDocuments.get(db,invoice.id)||{
     patient:get(db,'patients',invoice.patient),practice:account.name,settings:invoicePresentation(db,account,setting)
   };
   if(!presentation.patient)return null;

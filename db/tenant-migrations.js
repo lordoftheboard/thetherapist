@@ -1,5 +1,47 @@
 // Migrationen der Praxisdatenbanken (eine SQLite-Datei je Praxis).
-import {migrateLegacyQuestionnaires} from '../questionnaires.js';
+import {randomUUID} from 'node:crypto';
+import {documentedAnswers} from '../questionnaire-pdf.js';
+
+// Eingefrorene Fassung der früheren Funktion migrateLegacyQuestionnaires aus
+// questionnaires.js. Sie arbeitet auf der Tabelle records, die Migration 2 auflöst,
+// und darf deshalb nicht auf den aktuellen Code verweisen.
+function legacyQuestionnaireEntries(db){
+  const rows=db.prepare(`SELECT q.id,q.patient,q.created,q.body FROM questionnaire_responses q
+    JOIN records p ON p.type='patients' AND p.id=q.patient
+    WHERE COALESCE(json_extract(q.body,'$.entry'),'')=''`).all();
+  const update=db.prepare('UPDATE questionnaire_responses SET body=? WHERE id=?');
+  const noteSuffix='\n\nWeitere Antworten sind im ausgefüllten Fragebogen einsehbar.';
+  for(const row of rows){
+    const response=JSON.parse(row.body);
+    const entry=randomUUID();
+    const text=documentedAnswers(response.template,response.answers).map(({label,text})=>label+'\n'+text).join('\n\n');
+    const notes=text.length>20000?text.slice(0,20000-noteSuffix.length)+noteSuffix:text||'Fragebogen ohne eingetragene Antworten.';
+    const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(row.created);
+    db.prepare('INSERT INTO records VALUES (?,?,?)').run('findings',entry,JSON.stringify({
+      id:entry,patient:row.patient,kind:'anamnesis',title:response.template.title,date,created:row.created,notes
+    }));
+    update.run(JSON.stringify({...response,entry}),row.id);
+  }
+}
+
+// Bekannte Felder der früheren JSON-Datensätze je Typ. Alles andere landet in
+// der Spalte legacy, damit beim Umbau nichts verloren geht.
+const knownFields={
+  patients:['id','name','email','phone','birth','sms','iban','street','postcode','city','country','date','emailConsentAddress','emailAlternate'],
+  appointments:['id','patient','date','time','title','duration','sms','notes','cancelled','houseVisit'],
+  findings:['id','patient','kind','title','date','time','duration','therapy','houseVisit','planned','notes','created'],
+  invoices:['id','patient','title','date','amount','status','number','positionMode','creditFor','referenceNumber','cancelledOn','sessionIds','positions']
+};
+const legacyOf=type=>`NULLIF(json_remove(body,${knownFields[type].map(key=>`'$.${key}'`).join(',')}),'{}')`;
+const field=key=>`json_extract(body,'$.${key}')`;
+
+function failOnOrphans(db,checks){
+  const found=checks.map(([label,sql])=>[label,db.prepare(`SELECT COUNT(*) AS n FROM (${sql})`).get().n]).filter(([,n])=>n>0);
+  if(found.length){
+    throw Error('Datensätze ohne zugehörigen Eintrag gefunden ('+found.map(([label,n])=>n+' '+label).join(', ')+'). '+
+      'Die Umstellung wurde ohne Änderungen abgebrochen. Bitte Datenbank prüfen lassen.');
+  }
+}
 
 export const tenantMigrations=[
   {
@@ -107,7 +149,148 @@ export const tenantMigrations=[
       ])rate.run(...values);
 
       // Alte Fragebogenantworten ohne Verlaufseintrag nachtragen.
-      migrateLegacyQuestionnaires(db);
+      legacyQuestionnaireEntries(db);
+    }
+  },
+  {
+    version:2,
+    name:'Relationale Tabellen statt records',
+    up(db){
+      const patientOf=type=>`SELECT id FROM records WHERE type='${type}' AND (json_extract(body,'$.patient') IS NULL
+        OR json_extract(body,'$.patient') NOT IN (SELECT id FROM records WHERE type='patients'))`;
+      failOnOrphans(db,[
+        ['Termine ohne Patient',patientOf('appointments')],
+        ['Verlaufseinträge ohne Patient',patientOf('findings')],
+        ['Rechnungen ohne Patient',patientOf('invoices')],
+        ['Gutschriften ohne Ausgangsrechnung',`SELECT id FROM records WHERE type='invoices' AND json_extract(body,'$.creditFor') IS NOT NULL
+          AND json_extract(body,'$.creditFor') NOT IN (SELECT id FROM records WHERE type='invoices')`],
+        ['Patientenfotos ohne Patient',`SELECT patient FROM photos WHERE patient NOT IN (SELECT id FROM records WHERE type='patients')`],
+        ['SMS-Status ohne Termin',`SELECT appointment FROM shipments WHERE appointment NOT IN (SELECT id FROM records WHERE type='appointments')`],
+        ['Fragebögen ohne Patient',`SELECT id FROM questionnaire_responses WHERE patient NOT IN (SELECT id FROM records WHERE type='patients')`],
+        ['Fragebögen ohne Verlaufseintrag',`SELECT id FROM questionnaire_responses WHERE json_extract(body,'$.entry') IS NOT NULL
+          AND json_extract(body,'$.entry') NOT IN (SELECT id FROM records WHERE type='findings')`],
+        ['Fragebogeneinladungen ohne Patient',`SELECT id FROM questionnaire_invitations WHERE patient NOT IN (SELECT id FROM records WHERE type='patients')`],
+        ['Rechnungsdokumente ohne Rechnung',`SELECT id FROM invoice_documents WHERE id NOT IN (SELECT id FROM records WHERE type='invoices')`],
+        ['doppelte Rechnungsnummern',`SELECT json_extract(body,'$.number') FROM records WHERE type='invoices' AND json_extract(body,'$.number') IS NOT NULL
+          GROUP BY 1 HAVING COUNT(*)>1`]
+      ]);
+
+      db.exec(`
+        CREATE TABLE patients (
+          id TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 1,
+          name TEXT, email TEXT, phone TEXT, birth TEXT, sms INTEGER, iban TEXT,
+          street TEXT, postcode TEXT, city TEXT, country TEXT,
+          email_consent_address TEXT, email_alternate TEXT, date TEXT, legacy TEXT
+        );
+        CREATE TABLE appointments (
+          id TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 1,
+          patient TEXT NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+          date TEXT, time TEXT, title TEXT, duration INTEGER, sms INTEGER, notes TEXT,
+          cancelled INTEGER, house_visit INTEGER, legacy TEXT
+        );
+        CREATE INDEX appointments_patient ON appointments(patient);
+        CREATE INDEX appointments_date ON appointments(date);
+        CREATE TABLE findings (
+          id TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 1,
+          patient TEXT NOT NULL REFERENCES patients(id),
+          kind TEXT, title TEXT, date TEXT, time TEXT, duration INTEGER, therapy TEXT,
+          house_visit INTEGER, planned INTEGER, notes TEXT, created INTEGER, legacy TEXT
+        );
+        CREATE INDEX findings_patient ON findings(patient);
+        CREATE TABLE invoices (
+          id TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 1,
+          patient TEXT NOT NULL REFERENCES patients(id),
+          title TEXT, date TEXT, amount_cents INTEGER, status TEXT, number TEXT UNIQUE,
+          position_mode TEXT, credit_for TEXT REFERENCES invoices(id), reference_number TEXT,
+          cancelled_on TEXT, legacy TEXT
+        );
+        CREATE INDEX invoices_patient ON invoices(patient);
+        -- Sitzungen bleiben auch nach dem Löschen eines Verlaufseintrags in alten,
+        -- stornierten Rechnungen sichtbar; daher kein Fremdschlüssel auf findings.
+        CREATE TABLE invoice_sessions (
+          invoice TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+          position INTEGER NOT NULL, session TEXT NOT NULL,
+          PRIMARY KEY(invoice,position)
+        );
+        CREATE INDEX invoice_sessions_session ON invoice_sessions(session);
+        CREATE TABLE invoice_positions (
+          invoice TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+          position INTEGER NOT NULL, session TEXT, date TEXT, duration INTEGER, therapy TEXT,
+          price_cents INTEGER, house_cents INTEGER,
+          PRIMARY KEY(invoice,position)
+        );
+      `);
+
+      db.exec(`
+        INSERT INTO patients (id,name,email,phone,birth,sms,iban,street,postcode,city,country,email_consent_address,email_alternate,date,legacy)
+          SELECT id,${['name','email','phone','birth','sms','iban','street','postcode','city','country','emailConsentAddress','emailAlternate','date'].map(field).join(',')},${legacyOf('patients')}
+          FROM records WHERE type='patients';
+        INSERT INTO appointments (id,patient,date,time,title,duration,sms,notes,cancelled,house_visit,legacy)
+          SELECT id,${['patient','date','time','title','duration','sms','notes','cancelled','houseVisit'].map(field).join(',')},${legacyOf('appointments')}
+          FROM records WHERE type='appointments';
+        INSERT INTO findings (id,patient,kind,title,date,time,duration,therapy,house_visit,planned,notes,created,legacy)
+          SELECT id,${['patient','kind','title','date','time','duration','therapy','houseVisit','planned','notes','created'].map(field).join(',')},${legacyOf('findings')}
+          FROM records WHERE type='findings';
+        INSERT INTO invoices (id,patient,title,date,amount_cents,status,number,position_mode,credit_for,reference_number,cancelled_on,legacy)
+          SELECT id,${field('patient')},${field('title')},${field('date')},CAST(ROUND(${field('amount')}*100) AS INTEGER),
+            ${['status','number','positionMode','creditFor','referenceNumber','cancelledOn'].map(field).join(',')},${legacyOf('invoices')}
+          FROM records WHERE type='invoices';
+        INSERT INTO invoice_sessions (invoice,position,session)
+          SELECT r.id,CAST(s.key AS INTEGER),s.value FROM records r, json_each(r.body,'$.sessionIds') s
+          WHERE r.type='invoices' AND json_type(r.body,'$.sessionIds')='array';
+        INSERT INTO invoice_positions (invoice,position,session,date,duration,therapy,price_cents,house_cents)
+          SELECT r.id,CAST(p.key AS INTEGER),json_extract(p.value,'$.sessionId'),json_extract(p.value,'$.date'),json_extract(p.value,'$.duration'),
+            json_extract(p.value,'$.therapy'),json_extract(p.value,'$.priceCents'),json_extract(p.value,'$.houseCents')
+          FROM records r, json_each(r.body,'$.positions') p
+          WHERE r.type='invoices' AND json_type(r.body,'$.positions')='array';
+      `);
+
+      // Abhängige Tabellen mit Fremdschlüsseln neu aufbauen (SQLite kann
+      // Fremdschlüssel nicht nachträglich hinzufügen).
+      db.exec(`
+        CREATE TABLE photos_new (patient TEXT PRIMARY KEY REFERENCES patients(id) ON DELETE CASCADE, mime TEXT NOT NULL, bytes BLOB NOT NULL);
+        INSERT INTO photos_new SELECT patient,mime,bytes FROM photos;
+        DROP TABLE photos;
+        ALTER TABLE photos_new RENAME TO photos;
+
+        CREATE TABLE shipments_new (appointment TEXT PRIMARY KEY REFERENCES appointments(id) ON DELETE CASCADE, status TEXT);
+        INSERT INTO shipments_new SELECT appointment,status FROM shipments;
+        DROP TABLE shipments;
+        ALTER TABLE shipments_new RENAME TO shipments;
+
+        CREATE TABLE questionnaire_responses_new (
+          id TEXT PRIMARY KEY,
+          patient TEXT NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+          finding TEXT REFERENCES findings(id) ON DELETE CASCADE,
+          created INTEGER NOT NULL, source TEXT NOT NULL,
+          template TEXT NOT NULL, answers TEXT NOT NULL, signature TEXT
+        );
+        INSERT INTO questionnaire_responses_new
+          SELECT id,patient,json_extract(body,'$.entry'),created,source,
+            json_extract(body,'$.template'),COALESCE(json_extract(body,'$.answers'),'{}'),json_extract(body,'$.signature')
+          FROM questionnaire_responses ORDER BY rowid;
+        DROP TABLE questionnaire_responses;
+        ALTER TABLE questionnaire_responses_new RENAME TO questionnaire_responses;
+        CREATE INDEX questionnaire_responses_patient ON questionnaire_responses(patient,created);
+        CREATE INDEX questionnaire_responses_finding ON questionnaire_responses(finding);
+
+        CREATE TABLE questionnaire_invitations_new (
+          id TEXT PRIMARY KEY, patient TEXT NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+          template TEXT NOT NULL, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO questionnaire_invitations_new SELECT id,patient,template,expires,used FROM questionnaire_invitations;
+        DROP TABLE questionnaire_invitations;
+        ALTER TABLE questionnaire_invitations_new RENAME TO questionnaire_invitations;
+
+        CREATE TABLE invoice_documents_new (id TEXT PRIMARY KEY REFERENCES invoices(id) ON DELETE CASCADE, presentation TEXT NOT NULL);
+        INSERT INTO invoice_documents_new SELECT id,presentation FROM invoice_documents;
+        DROP TABLE invoice_documents;
+        ALTER TABLE invoice_documents_new RENAME TO invoice_documents;
+
+        DROP TABLE records;
+      `);
+      const broken=db.prepare('PRAGMA foreign_key_check').all();
+      if(broken.length)throw Error('Fremdschlüsselprüfung fehlgeschlagen: '+broken.length+' Verweise.');
     }
   }
 ];

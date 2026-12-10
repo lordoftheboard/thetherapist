@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {sessionDurations,isDocumentedSession} from './invoice-units.js';
 import {therapyTypes,defaultTherapyType,houseVisitType} from './tariff-types.js';
+import {rates} from './db/billing.js';
 
 export class TariffError extends Error{}
 const sameSessions=(ids,old)=>ids.length===(old?.sessionIds||[]).length&&ids.every(id=>old.sessionIds.includes(id));
@@ -13,7 +14,7 @@ export function legacyInvoiceAmount(old,patient,ids){
 }
 
 export function sessionPricer(db){
-  const available=db.prepare('SELECT therapy,duration,starts,cents FROM billing_rates ORDER BY starts DESC').all();
+  const available=rates.forPricing(db);
   const lookup=(therapy,duration,date)=>available.find(rate=>rate.therapy===therapy&&rate.duration===duration&&rate.starts<=date);
   return session=>{
     const therapy=session.therapy||defaultTherapyType;
@@ -36,7 +37,7 @@ export const totalForPositions=positions=>positions.reduce((sum,unit)=>sum+unit.
 
 export function registerTariffs(app,get,today){
   app.get('/api/billing/rates',(req,res)=>{
-    res.json(req.db.prepare('SELECT * FROM billing_rates ORDER BY starts DESC, therapy,duration').all());
+    res.json(rates.list(req.db));
   });
   app.post('/api/billing/rates',(req,res)=>{
     const db=req.db,{id,therapy,starts}=req.body||{};
@@ -46,13 +47,12 @@ export function registerTariffs(app,get,today){
     if(!(therapy===houseVisitType||Object.hasOwn(therapyTypes,therapy))||(!sessionDurations.includes(duration)&&therapy!==houseVisitType)||!validDate||!Number.isSafeInteger(cents)||cents<=0||cents>10000000){
       return res.status(400).json({error:'Bitte Tarifart, Gültigkeitsbeginn und einen gültigen Preis angeben.'});
     }
-    const current=id&&db.prepare('SELECT * FROM billing_rates WHERE id=?').get(id);
+    const current=id&&rates.get(db,id);
     if(id&&!current)return res.sendStatus(404);
-    const key=db.prepare('SELECT id FROM billing_rates WHERE therapy=? AND duration=? AND starts=?').get(therapy,duration,starts);
-    if(key&&key.id!==id)return res.status(409).json({error:'Für diese Leistung und dieses Datum ist bereits ein Tarif vorhanden.'});
+    const existing=rates.idFor(db,therapy,duration,starts);
+    if(existing&&existing!==id)return res.status(409).json({error:'Für diese Leistung und dieses Datum ist bereits ein Tarif vorhanden.'});
     const rate={id:id||randomUUID(),therapy,duration,starts,cents};
-    db.prepare(`INSERT INTO billing_rates VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-      therapy=excluded.therapy,duration=excluded.duration,starts=excluded.starts,cents=excluded.cents`).run(rate.id,therapy,duration,starts,cents);
+    rates.put(db,rate);
     res.json(rate);
   });
   app.post('/api/billing/quote',(req,res)=>{

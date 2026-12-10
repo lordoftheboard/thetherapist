@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {join} from 'node:path';
 import {migrate, schemaVersion, SchemaTooNewError} from '../db/migrate.js';
-import {tenantPool} from '../db/tenant.js';
+import {tenantPool, records} from '../db/tenant.js';
 import {tenantMigrations} from '../db/tenant-migrations.js';
 import {openRegistry} from '../db/registry.js';
 import {registryMigrations} from '../db/registry-migrations.js';
@@ -19,9 +19,11 @@ test('Neue Datenbanken erhalten das aktuelle Schema', () => {
     assert.deepEqual(tables(registry.db), ['accounts', 'questionnaire_tokens', 'sessions']);
     const db = tenantPool(dir)('praxis');
     assert.equal(schemaVersion(db), tenantMigrations.length);
-    for (const name of ['records', 'settings', 'photos', 'session_photos', 'anamnesis_scans', 'shipments', 'questionnaire_responses', 'bank_bookings', 'billing_rates', 'invoice_documents', 'sent_mail']) {
+    for (const name of ['patients', 'appointments', 'findings', 'invoices', 'invoice_sessions', 'invoice_positions', 'settings', 'photos', 'session_photos', 'anamnesis_scans', 'shipments', 'questionnaire_responses', 'bank_bookings', 'billing_rates', 'invoice_documents', 'sent_mail']) {
       assert.ok(tables(db).includes(name), name);
     }
+    assert.ok(!tables(db).includes('records'));
+    assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM billing_rates').get().n, 4);
   } finally { cleanup(dir); }
 });
@@ -50,15 +52,15 @@ test('Bestehende Praxisdatenbank ohne Versionsnummer wird übernommen und korrig
 
     const db = tenantPool(dir)('alt');
     assert.equal(schemaVersion(db), tenantMigrations.length);
-    const body = (type, id) => JSON.parse(db.prepare('SELECT body FROM records WHERE type=? AND id=?').get(type, id).body);
+    const body = (type, id) => { const {revision, ...rest} = records.get(db, type, id); assert.equal(revision, 1); return rest; };
     assert.deepEqual(body('appointments', 'a1'), {id: 'a1', patient: 'p1', cancelled: true});
     assert.deepEqual(body('appointments', 'a2'), {id: 'a2', patient: 'p1'});
     assert.deepEqual(body('findings', 'f1'), {id: 'f1', patient: 'p1', kind: 'session'});
     assert.equal(db.prepare("SELECT cents FROM billing_rates WHERE id='preset-physio-30'").get().cents, 6100);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM billing_rates').get().n, 4);
-    const response = JSON.parse(db.prepare("SELECT body FROM questionnaire_responses WHERE id='q1'").get().body);
-    assert.ok(response.entry);
-    assert.equal(body('findings', response.entry).kind, 'anamnesis');
+    const {finding} = db.prepare("SELECT finding FROM questionnaire_responses WHERE id='q1'").get();
+    assert.ok(finding);
+    assert.equal(body('findings', finding).kind, 'anamnesis');
     assert.equal(db.prepare("SELECT value FROM settings WHERE key='bank-patient-assignments-v1'").get().value, '1');
   } finally { cleanup(dir); }
 });
@@ -84,4 +86,85 @@ test('Eine fehlgeschlagene Migration hinterlässt keine Teiländerungen', () => 
 test('Migrationen müssen lückenlos nummeriert sein', () => {
   const db = new DatabaseSync(':memory:');
   assert.throws(() => migrate(db, [{version: 2, name: 'falsch', up() {}}], 'test.sqlite'), /erwartet 1/);
+});
+
+// Praxisdatenbank auf Stand der Migration 1 (mit Tabelle records).
+function versionOne(dir, name){
+  const db = new DatabaseSync(join(dir, name + '.sqlite'));
+  db.exec('PRAGMA foreign_keys=ON');
+  migrate(db, tenantMigrations.slice(0, 1), name);
+  return db;
+}
+
+test('Migration 2 überführt records verlustfrei in relationale Tabellen', () => {
+  const dir = tempDir();
+  try {
+    const old = versionOne(dir, 'v1');
+    const put = (type, body) => old.prepare('INSERT INTO records VALUES (?,?,?)').run(type, body.id, JSON.stringify(body));
+    const patient = {id: 'p1', name: 'Erika', email: 'e@example.org', phone: '+431234567', birth: '1980-01-01', sms: true, iban: 'AT611904300234573201',
+      street: 'Gasse 1', postcode: '1010', city: 'Wien', country: 'Österreich', date: '2024-01-01', emailConsentAddress: 'e@example.org', emailAlternate: '',
+      altesFeld: {notiz: 'aus früherer Version'}};
+    const appointment = {id: 'a1', patient: 'p1', date: '2024-02-01', time: '09:00', title: 'Termin', duration: 50, sms: false, notes: '', houseVisit: false};
+    const session = {id: 's1', patient: 'p1', kind: 'session', date: '2024-02-01', time: '09:00', duration: 45, therapy: 'physio', houseVisit: true, notes: 'gut', created: 1706774400000};
+    const planned = {id: 's2', patient: 'p1', kind: 'session', date: '2030-01-01', time: '10:00', planned: true, created: 1706774400001};
+    const invoice = {id: 'i1', patient: 'p1', title: 'Therapie', date: '2024-02-02', amount: 80.5, status: 'Offen', number: 'RE-2024-0001', positionMode: 'grouped',
+      sessionIds: ['s1'], positions: [{sessionId: 's1', date: '2024-02-01', duration: 45, therapy: 'physio', priceCents: 5550, houseCents: 2500}]};
+    const credit = {id: 'i2', patient: 'p1', title: 'Therapie', date: '2024-02-03', amount: -80.5, status: 'Storniert', number: 'RE-2024-0002', positionMode: 'grouped',
+      sessionIds: [], creditFor: 'i1', referenceNumber: 'RE-2024-0001', cancelledOn: '2024-02-04'};
+    const seeded = {id: 'i3', patient: 'p1', title: 'Altbestand', amount: 120, status: 'Bezahlt', date: '2023-12-01', number: 'RE-001'};
+    for (const [type, body] of [['patients', patient], ['appointments', appointment], ['findings', session], ['findings', planned],
+      ['invoices', invoice], ['invoices', credit], ['invoices', seeded]]) put(type, body);
+    old.prepare("INSERT INTO photos VALUES ('p1','image/png',x'00')").run();
+    old.prepare("INSERT INTO shipments VALUES ('a1','An Anbieter übergeben')").run();
+    old.prepare('INSERT INTO questionnaire_responses VALUES (?,?,?,?,?)').run('q1', 'p1', 1706774400000, 'practice',
+      JSON.stringify({template: {title: 'Bogen', questions: []}, answers: {'profile-name': 'Erika'}, signature: [[{x: 0, y: 0}]], entry: 's1'}));
+    old.prepare("INSERT INTO invoice_documents VALUES ('i1','{\"practice\":\"Praxis\"}')").run();
+    old.close();
+
+    const db = tenantPool(dir)('v1');
+    assert.equal(schemaVersion(db), tenantMigrations.length);
+    const strip = ({revision, ...rest}) => rest;
+    assert.deepEqual(strip(records.get(db, 'patients', 'p1')), patient);
+    assert.deepEqual(strip(records.get(db, 'appointments', 'a1')), appointment);
+    assert.deepEqual(strip(records.get(db, 'findings', 's1')), session);
+    assert.deepEqual(strip(records.get(db, 'findings', 's2')), planned);
+    assert.deepEqual(strip(records.get(db, 'invoices', 'i1')), invoice);
+    assert.deepEqual(strip(records.get(db, 'invoices', 'i2')), credit);
+    // Altbestand ohne Sitzungen erhält eine leere Sitzungsliste.
+    assert.deepEqual(strip(records.get(db, 'invoices', 'i3')), {...seeded, sessionIds: []});
+    assert.deepEqual(records.all(db, 'invoices').map(item => item.id), ['i1', 'i2', 'i3']);
+    assert.equal(db.prepare('SELECT legacy FROM patients').get().legacy, JSON.stringify({altesFeld: {notiz: 'aus früherer Version'}}));
+    const response = db.prepare('SELECT * FROM questionnaire_responses').get();
+    assert.equal(response.finding, 's1');
+    assert.deepEqual(JSON.parse(response.answers), {'profile-name': 'Erika'});
+    assert.ok(tables(db).includes('photos'));
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally { cleanup(dir); }
+});
+
+test('Migration 2 bricht bei verwaisten Datensätzen ohne Änderungen ab', () => {
+  const dir = tempDir();
+  try {
+    const old = versionOne(dir, 'waise');
+    old.prepare('INSERT INTO records VALUES (?,?,?)').run('appointments', 'a1', JSON.stringify({id: 'a1', patient: 'fehlt'}));
+    old.close();
+    assert.throws(() => tenantPool(dir)('waise'), /1 Termine ohne Patient/);
+    const check = new DatabaseSync(join(dir, 'waise.sqlite'));
+    assert.equal(schemaVersion(check), 1);
+    assert.ok(tables(check).includes('records'));
+    assert.ok(!tables(check).includes('patients'));
+  } finally { cleanup(dir); }
+});
+
+test('Speichern erhöht die Revision und erkennt veraltete Stände', () => {
+  const dir = tempDir();
+  try {
+    const db = tenantPool(dir)('praxis');
+    const patient = records.save(db, 'patients', {id: 'p1', name: 'Erika', sms: false});
+    assert.equal(patient.revision, 1);
+    records.save(db, 'patients', {...patient, name: 'Erika M.'}, {expectedRevision: 1});
+    assert.equal(records.get(db, 'patients', 'p1').revision, 2);
+    assert.throws(() => records.save(db, 'patients', {...patient, name: 'Veraltet'}, {expectedRevision: 1}), /zwischenzeitlich geändert/);
+    assert.equal(records.get(db, 'patients', 'p1').name, 'Erika M.');
+  } finally { cleanup(dir); }
 });

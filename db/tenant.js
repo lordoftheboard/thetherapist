@@ -1,8 +1,7 @@
 // Zugriff auf die Praxisdatenbanken: eine SQLite-Datei je Praxis unter DATA_DIR.
 // Die Funktionen erhalten die geöffnete Datenbank der Praxis als erstes Argument.
-// Fachmodule mit eigenen Tabellen (Bank, Fragebögen, Tarife, Rechnungen, Mail)
-// greifen vorerst noch selbst auf ihre Tabellen zu; sie wandern mit der
-// Aufteilung in relationale Tabellen (Phase 2) in diese Schicht.
+// Fachspezifische Tabellen liegen in eigenen Dateien in diesem Verzeichnis
+// (records.js, banking.js, billing.js, mail.js, questionnaires.js).
 import {DatabaseSync} from 'node:sqlite';
 import {join} from 'node:path';
 import {migrate} from './migrate.js';
@@ -21,37 +20,7 @@ export function tenantPool(dataDir){
   };
 }
 
-const appointmentsOf=`SELECT id FROM records WHERE type='appointments' AND json_extract(body,'$.patient')=?`;
-
-export const records={
-  all:(db,type)=>db.prepare('SELECT body FROM records WHERE type=?').all(type).map(row=>JSON.parse(row.body)),
-  get:(db,type,id)=>JSON.parse(db.prepare('SELECT body FROM records WHERE type=? AND id=?').get(type,id)?.body||'null'),
-  save:(db,type,data)=>db.prepare('INSERT OR REPLACE INTO records VALUES (?,?,?)').run(type,data.id,JSON.stringify(data)),
-  // Verlaufseinträge oder Rechnungen verhindern das Löschen einer Akte.
-  patientHasHistory:(db,patient)=>Boolean(db.prepare(`SELECT 1 FROM records
-    WHERE type IN ('findings','invoices') AND json_extract(body,'$.patient')=? LIMIT 1`).get(patient)),
-  // Löscht einen Datensatz samt abhängiger Daten. Die fachlichen Prüfungen
-  // erfolgen vorher in der Route; der Aufruf gehört in eine Transaktion.
-  remove(db,type,id){
-    db.prepare('DELETE FROM records WHERE type=? AND id=?').run(type,id);
-    if(type==='invoices')db.prepare('DELETE FROM bank_prepayments WHERE invoice=?').run(id);
-    if(type==='patients'){
-      db.prepare(`DELETE FROM session_photos WHERE type='appointments' AND entry IN (${appointmentsOf})`).run(id);
-      db.prepare(`DELETE FROM shipments WHERE appointment IN (${appointmentsOf})`).run(id);
-      db.prepare(`DELETE FROM records WHERE id IN (${appointmentsOf}) AND type='appointments'`).run(id);
-      db.prepare('DELETE FROM photos WHERE patient=?').run(id);
-      db.prepare('DELETE FROM questionnaire_responses WHERE patient=?').run(id);
-      db.prepare('DELETE FROM questionnaire_invitations WHERE patient=?').run(id);
-      // Tabelle aus einer frühen Version, die nicht in jeder Datenbank existiert.
-      if(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='anamnesis_templates'").get()){
-        db.prepare('DELETE FROM anamnesis_templates WHERE patient=?').run(id);
-      }
-    }
-    if(['appointments','findings'].includes(type))db.prepare('DELETE FROM session_photos WHERE type=? AND entry=?').run(type,id);
-    if(type==='appointments')db.prepare('DELETE FROM shipments WHERE appointment=?').run(id);
-    if(type==='findings')db.prepare("DELETE FROM questionnaire_responses WHERE json_extract(body,'$.entry')=?").run(id);
-  }
-};
+export {records,RevisionConflictError} from './records.js';
 
 export const settings={
   get:(db,key)=>db.prepare('SELECT value FROM settings WHERE key=?').get(key)?.value,

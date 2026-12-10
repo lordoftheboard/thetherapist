@@ -2,9 +2,8 @@ import nodemailer from 'nodemailer';
 import {createInvoicePdf,invoicePresentation,sendInlinePdf} from './invoice-pdf.js';
 import {isDraftInvoice} from './invoice-units.js';
 import {allowedRecipients,cleanEmail,sameEmail,validEmail} from './mail-policy.js';
+import {mail} from './db/mail.js';
 
-const metadata='m.id,m.invoice,m.number,m.recipient,m.subject,m.sentAt,m.filename,d.sender,COALESCE(d.mode,\'test\') AS mode';
-const outbox='FROM sent_mail m LEFT JOIN mail_delivery d ON d.id=m.id';
 const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 function smtpAccounts(raw){
@@ -60,8 +59,8 @@ export function registerFakeMail(app,{get,setting}){
     if(!invoice)return res.sendStatus(404);
     if(isDraftInvoice(invoice))return res.status(409).json({error:'Bitte die Rechnung zuerst ausstellen.'});
 
-    const find=req.db.prepare('SELECT '+metadata+',m.body,d.state '+outbox+' WHERE m.id=?');
-    const previous=find.get(id);
+    const find=id=>mail.find(req.db,id);
+    const previous=find(id);
     const reply=message=>{
       if(message.invoice!==invoice.id||!sameEmail(message.recipient,to)||message.subject!==title||message.body!==text){
         return res.status(409).json({error:'Diese Nachricht wurde bereits erfasst. Öffne den Versanddialog für eine neue Nachricht erneut.'});
@@ -91,11 +90,9 @@ export function registerFakeMail(app,{get,setting}){
     const db=req.db;
     db.exec('BEGIN IMMEDIATE');
     try{
-      const inserted=db.prepare(`INSERT INTO sent_mail (id,invoice,number,recipient,subject,body,sentAt,filename,pdf)
-        VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-        .run(id,invoice.id,invoice.number,to,title,text,new Date().toISOString(),pdf.filename,pdf.bytes).changes;
-      if(!inserted){db.exec('ROLLBACK');return reply(find.get(id));}
-      db.prepare('INSERT INTO mail_delivery VALUES (?,?,?,?)').run(id,sending.sender,sending.mode,sending.transport?'sending':'sent');
+      const inserted=mail.record(db,{id,invoice:invoice.id,number:invoice.number,recipient:to,subject:title,body:text,
+        sentAt:new Date().toISOString(),filename:pdf.filename,pdf:pdf.bytes},{sender:sending.sender,mode:sending.mode,state:sending.transport?'sending':'sent'});
+      if(!inserted){db.exec('ROLLBACK');return reply(find(id));}
       db.exec('COMMIT');
     }catch(error){db.exec('ROLLBACK');throw error;}
     if(sending.transport){
@@ -106,22 +103,22 @@ export function registerFakeMail(app,{get,setting}){
         });
         if(!result.accepted?.length)throw Error('SMTP-Empfänger abgelehnt');
       }catch{
-        db.prepare("UPDATE mail_delivery SET state='failed' WHERE id=?").run(id);
-        return reply(find.get(id));
+        mail.setState(db,id,'failed');
+        return reply(find(id));
       }
-      db.prepare("UPDATE mail_delivery SET state='sent' WHERE id=?").run(id);
+      mail.setState(db,id,'sent');
     }
-    reply(find.get(id));
+    reply(find(id));
   });
   app.get('/api/mail/sent',(req,res)=>{
-    res.json(req.db.prepare('SELECT '+metadata+' '+outbox+" WHERE d.state IS NULL OR d.state='sent' ORDER BY m.sentAt DESC,m.rowid DESC").all());
+    res.json(mail.delivered(req.db));
   });
   app.get('/api/mail/sent/:id',(req,res)=>{
-    const message=req.db.prepare('SELECT '+metadata+',m.body '+outbox+" WHERE m.id=? AND (d.state IS NULL OR d.state='sent')").get(req.params.id);
+    const message=mail.deliveredMessage(req.db,req.params.id);
     return message?res.json(message):res.sendStatus(404);
   });
   app.get('/api/mail/sent/:id/pdf',(req,res)=>{
-    const file=req.db.prepare("SELECT m.filename,m.pdf "+outbox+" WHERE m.id=? AND (d.state IS NULL OR d.state='sent')").get(req.params.id);
+    const file=mail.deliveredPdf(req.db,req.params.id);
     if(!file)return res.sendStatus(404);
     sendInlinePdf(res,file.filename,file.pdf);
   });

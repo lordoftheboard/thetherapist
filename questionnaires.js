@@ -2,18 +2,20 @@ import {profileFields,isProfileQuestion,legacyProfileKey,questionnaireDate} from
 import {createHash, randomBytes, randomUUID} from 'node:crypto';
 import {defaultQuestionnaire} from './questionnaire-default.js';
 import {buildQuestionnaireAttachments, documentedAnswers} from './questionnaire-pdf.js';
+import {records} from './db/records.js';
+import {questionnaireTemplate,questionnaireImages,questionnaireInvitations,questionnaireResponses} from './db/questionnaires.js';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const invitationLifetime=10*60*1000;
 const imageId=/^[a-f0-9]{64}$/;
 const questionId=/^[a-zA-Z0-9-]{1,80}$/;
 const customTemplate=({version,title,introduction,questions})=>({version,title,introduction,questions:questions.filter(question=>!isProfileQuestion(question))});
-const templateFor=db=>customTemplate(JSON.parse(db.prepare('SELECT body FROM questionnaire_templates WHERE id=1').get()?.body||'null')||defaultQuestionnaire);
+const templateFor=db=>customTemplate(questionnaireTemplate.get(db)||defaultQuestionnaire);
 function completeTemplate(template){
   const custom=customTemplate(template);
   return {...custom,questions:[...profileFields,...custom.questions]};
 }
-const readImage=(db,id)=>db.prepare('SELECT mime,bytes FROM questionnaire_images WHERE id=?').get(id);
+const readImage=(db,id)=>questionnaireImages.get(db,id);
 const invalid=message=>{throw new Error(message);};
 const validate=(res,fn)=>{
   try{return fn();}catch(error){
@@ -118,8 +120,7 @@ function signatureFor(value){
   return value.map(stroke=>stroke.map(({x,y})=>({x,y})));
 }
 function latestAnswers(db,patient,template,fallback={}){
-  const stored=db.prepare('SELECT body FROM questionnaire_responses WHERE patient=? ORDER BY rowid DESC LIMIT 1').get(patient);
-  const previous=stored?JSON.parse(stored.body):null;
+  const previous=questionnaireResponses.latest(db,patient);
   const values=previous?.answers||{};
   const legacy={};
   for(const question of previous?.template.questions||[]){
@@ -187,36 +188,15 @@ async function prepareResponse(db,source,template,submission){
 }
 function writeAnamnesis(db,patient,{entry,created,template,notes}){
   const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(created);
-  db.prepare('INSERT INTO records VALUES (?,?,?)').run('findings',entry,JSON.stringify({
-    id:entry,patient,kind:'anamnesis',title:template.title,date,created,notes
-  }));
-}
-// Wird einmalig von der Ausgangsmigration in db/tenant-migrations.js aufgerufen,
-// innerhalb der dortigen Transaktion.
-export function migrateLegacyQuestionnaires(db){
-  const rows=db.prepare(`SELECT q.id,q.patient,q.created,q.body FROM questionnaire_responses q
-    JOIN records p ON p.type='patients' AND p.id=q.patient
-    WHERE COALESCE(json_extract(q.body,'$.entry'),'')=''`).all();
-  const update=db.prepare('UPDATE questionnaire_responses SET body=? WHERE id=?');
-  const noteSuffix='\n\nWeitere Antworten sind im ausgefüllten Fragebogen einsehbar.';
-  for(const row of rows){
-    const response=JSON.parse(row.body);
-    const entry=randomUUID();
-    const text=documentedAnswers(response.template,response.answers).map(({label,text})=>label+'\n'+text).join('\n\n');
-    const notes=text.length>20000?text.slice(0,20000-noteSuffix.length)+noteSuffix:text||'Fragebogen ohne eingetragene Antworten.';
-    writeAnamnesis(db,row.patient,{entry,created:row.created,template:response.template,notes});
-    update.run(JSON.stringify({...response,entry}),row.id);
-  }
+  records.save(db,'findings',{id:entry,patient,kind:'anamnesis',title:template.title,date,created,notes});
 }
 function storeResponse(db,patient,result){
   const {id,entry,created,source,template,answers,signature,attachments}=result;
-  db.prepare("UPDATE records SET body=json_patch(body,?) WHERE type='patients' AND id=?").run(JSON.stringify(result.profile),patient);
+  records.save(db,'patients',{...records.get(db,'patients',patient),...result.profile});
   writeAnamnesis(db,patient,result);
-  db.prepare('INSERT INTO questionnaire_responses VALUES (?,?,?,?,?)').run(id,patient,created,source,JSON.stringify({template,answers,signature,entry}));
+  questionnaireResponses.add(db,{id,patient,entry,created,source,template,answers,signature});
   for(const attachment of attachments){
-    const photoId=randomUUID();
-    db.prepare("INSERT INTO session_photos VALUES (?,'findings',?,?,?)").run(photoId,entry,attachment.mime,attachment.bytes);
-    db.prepare('INSERT INTO questionnaire_attachments VALUES (?,?)').run(photoId,attachment.label);
+    questionnaireResponses.addAttachment(db,{id:randomUUID(),entry,...attachment});
   }
   return {id,entry,created};
 }
@@ -236,9 +216,9 @@ export function registerPublicQuestionnaires(app,registry,database,getPatient){
     const tenant=id&&registry.questionnaireTokens.tenant(id);
     if(tenant){
       const db=database(tenant);
-      const invite=db.prepare('SELECT * FROM questionnaire_invitations WHERE id=? AND expires>? AND used=0').get(id,Date.now());
+      const invite=questionnaireInvitations.open(db,id);
       if(invite){
-        const {template}=JSON.parse(invite.template);
+        const {template}=invite.template;
         // Legacy snapshots stored the template directly and allowed longer access.
         if(template){
           req.questionnaire={db,invite,template:completeTemplate(template)};
@@ -267,8 +247,7 @@ export function registerPublicQuestionnaires(app,registry,database,getPatient){
       if(current.sms!==patient.sms&&!validate(res,()=>patientProfile(submission.answers,current))){
         db.exec('ROLLBACK');return;
       }
-      const used=db.prepare('UPDATE questionnaire_invitations SET used=1 WHERE id=? AND used=0 AND expires>?').run(invite.id,Date.now());
-      if(!used.changes){
+      if(!questionnaireInvitations.consume(db,invite.id)){
         db.exec('ROLLBACK');
         return res.status(410).json({error:'Dieser Fragebogen-Link ist nicht mehr gültig.'});
       }
@@ -289,8 +268,8 @@ export function registerPrivateQuestionnaires(app,registry,getPatient,publicUrl)
     const {template,uploads}=result;
     db.exec('BEGIN IMMEDIATE');
     try{
-      for(const [id,asset] of uploads)db.prepare('INSERT OR IGNORE INTO questionnaire_images VALUES (?,?,?)').run(id,asset.mime,asset.bytes);
-      db.prepare('INSERT OR REPLACE INTO questionnaire_templates VALUES (1,?)').run(JSON.stringify(template));
+      for(const [id,asset] of uploads)questionnaireImages.add(db,id,asset);
+      questionnaireTemplate.put(db,template);
       db.exec('COMMIT');
     }catch(error){db.exec('ROLLBACK');throw error;}
     res.json(template);
@@ -303,8 +282,7 @@ export function registerPrivateQuestionnaires(app,registry,getPatient,publicUrl)
   });
   app.get('/api/patients/:id/questionnaires',(req,res)=>{
     if(!getPatient(req.db,req.params.id))return res.sendStatus(404);
-    res.json(req.db.prepare('SELECT id,created,source,body FROM questionnaire_responses WHERE patient=? ORDER BY created DESC,rowid DESC').all(req.params.id)
-      .map(({body,...row})=>({...row,...JSON.parse(body)})));
+    res.json(questionnaireResponses.forPatient(req.db,req.params.id));
   });
   app.get('/api/patients/:id/questionnaire-form',(req,res)=>{
     const patient=getPatient(req.db,req.params.id);
@@ -336,8 +314,7 @@ export function registerPrivateQuestionnaires(app,registry,getPatient,publicUrl)
   app.post('/api/patients/:id/questionnaire-invitations',(req,res)=>{
     if(!getPatient(req.db,req.params.id))return res.sendStatus(404);
     const token=randomBytes(32).toString('base64url'), id=hash(token),expires=Date.now()+invitationLifetime;
-    req.db.prepare('DELETE FROM questionnaire_invitations WHERE expires<=?').run(Date.now());
-    req.db.prepare('INSERT INTO questionnaire_invitations VALUES (?,?,?,?,0)').run(id,req.params.id,JSON.stringify({template:templateFor(req.db)}),expires);
+    questionnaireInvitations.create(req.db,{id,patient:req.params.id,template:{template:templateFor(req.db)},expires});
     registry.questionnaireTokens.create(id,req.account.id,expires);
     const path='/fragebogen?code='+token;
     res.status(201).json({token,url:publicUrl?new URL(path,publicUrl).href:path,expires});
