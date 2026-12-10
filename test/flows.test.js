@@ -188,7 +188,7 @@ test('Lokal und im Praxisnetz: immer geschütztes PDF im Anhang, keine Links', a
   const api = await demo();
   const {patient, draft} = await mailablePatient(api);
   const info = (await api.get('/api/invoices/' + draft.id + '/email')).data;
-  assert.deepEqual([info.linksAllowed, info.linkAvailable, info.protectRequired, info.hasPassword], [false, false, true, false]);
+  assert.deepEqual([info.linksAllowed, info.linkAvailable, info.hasPassword], [false, false, false]);
   assert.equal(info.linkBase, undefined);
 
   // Auch ohne ausdrücklichen Wunsch wird das PDF geschützt.
@@ -221,19 +221,28 @@ test('SaaS: Rechnung per Download-Link', async () => {
     assert.equal((await api.post('/api/demo')).status, 200);
     const {draft} = await mailablePatient(api);
     const info = (await api.get('/api/invoices/' + draft.id + '/email')).data;
-    assert.deepEqual([info.linksAllowed, info.linkAvailable, info.protectRequired], [true, true, false]);
+    assert.deepEqual([info.linksAllowed, info.linkAvailable], [true, true]);
 
-    // Im SaaS bleibt der Kennwortschutz wählbar.
-    const plain = await api.post('/api/invoices/' + draft.id + '/email', {id: randomUUID(), recipient: 'erika@example.org', subject: 'Rechnung', body: 'Guten Tag', mode: info.mode});
-    assert.equal(plain.data.protected, 0);
-    assert.equal(plain.data.password, undefined);
+    // Auch im SaaS ist ein Anhang immer geschützt.
+    const attached = await api.post('/api/invoices/' + draft.id + '/email', {id: randomUUID(), recipient: 'erika@example.org', subject: 'Rechnung', body: 'Guten Tag', mode: info.mode, protect: false});
+    assert.equal(attached.data.protected, 1);
+    assert.equal(attached.data.passwordCreated, true);
+    const password = attached.data.password;
+
+    // Beim Link ist das Kennwort wählbar: ohne ...
+    const open = await api.post('/api/invoices/' + draft.id + '/email', {id: randomUUID(), recipient: 'erika@example.org', subject: 'Rechnung', body: 'Guten Tag', mode: info.mode, delivery: 'link'});
+    assert.equal(open.status, 200, JSON.stringify(open.data));
+    assert.deepEqual([open.data.protected, open.data.password], [0, undefined]);
+    const openFile = await client(saas.base).post('/api/public-download', {}, {'X-Download-Code': new URL(open.data.downloadUrl).hash.slice(1)});
+    assert.match(await pdfText(openFile.data), /Rechnung/);
 
     const link = {id: randomUUID(), recipient: 'erika@example.org', subject: 'Ihre Rechnung', body: 'Guten Tag', mode: info.mode, protect: true, delivery: 'link'};
     const linked = await api.post('/api/invoices/' + draft.id + '/email', link);
     assert.equal(linked.status, 200, JSON.stringify(linked.data));
-    assert.equal(linked.data.passwordCreated, true);
+    // ... und mit Kennwort, dem bestehenden der Patientenakte.
+    assert.equal(linked.data.passwordCreated, false);
+    assert.equal(linked.data.password, password);
     assert.equal(linked.data.delivery, 'link');
-    const password = linked.data.password;
     const url = new URL(linked.data.downloadUrl);
     assert.equal(url.origin + url.pathname, 'https://app.example/rechnung');
     const token = url.hash.slice(1);
@@ -262,7 +271,7 @@ test('SaaS: Rechnung per Download-Link', async () => {
     assert.equal((await anonymous.post('/api/public-download', {}, wrong)).status, 410);
     assert.equal((await anonymous.post('/api/public-download')).status, 410);
     const outbox = (await api.get('/api/mail/sent')).data;
-    assert.deepEqual(outbox.map(message => [message.delivery, message.protected]).sort(), [['attachment', 0], ['link', 1]]);
+    assert.deepEqual(outbox.map(message => [message.delivery, message.protected]).sort(), [['attachment', 1], ['link', 0], ['link', 1]]);
   } finally { await saas.stop(); cleanup(saas.dataDir); }
 });
 

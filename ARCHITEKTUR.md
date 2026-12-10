@@ -60,7 +60,7 @@ Eine Installation mit einer Praxis ist im Code kein Sonderfall: Sie ist eine Reg
 | Einrichtung | Assistent im Browser | Assistent mit einmaligem Code aus der Serverkonsole, oder Kommandozeile | nur Kommandozeile |
 | Verschlüsselung | wählbar, im Assistenten vorgewählt | wie `local` | Pflicht: `create` schaltet sie ein, Ausschalten wird abgelehnt, der Server startet nicht mit unverschlüsselten Praxen (`enable-encryption` stellt bestehende um) |
 | Zwei-Faktor-Anmeldung | wählbar je Praxis | wählbar je Praxis | Pflicht |
-| Rechnungsversand | geschütztes PDF im Anhang (Pflicht) | wie `local` | Anhang oder Download-Link, Kennwortschutz wählbar |
+| Rechnungsversand | nur geschütztes PDF im Anhang | wie `local` | geschütztes PDF im Anhang oder Download-Link (Kennwort wählbar) |
 | Demo | nur mit `DEMO=1` | nicht erlaubt | nur mit `DEMO=1` |
 | Serverschlüssel | `~/.config/praxisraum/server.key`, beim ersten Start erzeugt | wie `local` | `SERVER_KEY_FILE` Pflicht, vom Betreiber bereitgestellt |
 
@@ -208,8 +208,10 @@ Umgesetzt in Phase 3 (Registry-Migration 2, Praxis-Migration 3).
 
 **Umgesetzt (Phase 5).** Was der Versanddialog anbietet, hängt vom Betriebsprofil ab:
 
-- **`local` und `lan`:** immer als **kennwortgeschütztes PDF im Anhang**. Download-Links gibt es nicht, und die öffentlichen Download-Routen werden gar nicht registriert. Ein Server im Praxisnetz oder auf einem Notebook soll aus dem Internet nicht erreichbar sein müssen. Ohne Link ist der Anhang der einzige Weg, deshalb ist der Kennwortschutz hier Pflicht.
-- **`saas`:** Anhang oder Download-Link, jeweils mit oder ohne Kennwortschutz.
+- **`local` und `lan`:** nur als **kennwortgeschütztes PDF im Anhang**. Download-Links gibt es nicht, und die öffentlichen Download-Routen werden gar nicht registriert. Ein Server im Praxisnetz oder auf einem Notebook soll aus dem Internet nicht erreichbar sein müssen.
+- **`saas`:** kennwortgeschütztes PDF im Anhang oder Download-Link. Beim Link ist das Kennwort wählbar, weil die Datei dort schon mit einem Schlüssel aus dem Link verschlüsselt ist und nur 24 Stunden abrufbar bleibt.
+
+Ein ungeschützter Anhang ist in keinem Profil möglich; der Server schützt jeden Anhang, auch wenn die Anfrage etwas anderes verlangt.
 
 **PDF-Verschlüsselung.** Geschützte PDFs verwenden **AES-256 nach Revision 6** (ISO 32000-2), siehe [`crypto/pdf.js`](crypto/pdf.js). PDFKit kann nur Revision 5. Dort prüft ein einziger SHA-256-Durchlauf das Kennwort, und es lässt sich sehr schnell durchprobieren. Die Objekte selbst werden in Revision 5 und 6 gleich verschlüsselt: AESV3 mit einem zufälligen Dateischlüssel. Deshalb lässt die Anwendung PDFKit den Inhalt verschlüsseln und ersetzt vor dem Schreiben nur die Kennworteinträge `U`, `UE`, `O` und `OE`. Die neuen Werte berechnet sie mit dem Hash-Algorithmus 2.B (64 und mehr Runden mit AES und SHA-256/384/512) und setzt `R 6`. Ein externes Werkzeug wie `qpdf` ist nicht nötig. Geprüft wird mit pdf.js in den Tests und unabhängig davon mit pypdf. Erlaubt sind Drucken, Kopieren und Barrierefreiheit, nicht aber Ändern. Das Besitzerkennwort ist zufällig und wird nicht gespeichert.
 

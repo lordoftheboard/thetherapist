@@ -45,8 +45,8 @@ function smtpAccounts(raw){
   return accounts;
 }
 
-// linksAllowed: Download-Links erlaubt (nur Profil saas). Sonst ist der
-// Kennwortschutz Pflicht, weil der Anhang der einzige Versandweg ist.
+// linksAllowed: Download-Links erlaubt (nur Profil saas). Ein Anhang ist in
+// jedem Profil kennwortgeschützt; wählbar ist der Schutz nur beim Link.
 export function registerFakeMail(app,{get,setting,registry,publicUrl,linksAllowed=false}){
   const accounts=smtpAccounts(process.env.SMTP_ACCOUNTS);
   function context(req,invoice){
@@ -62,7 +62,7 @@ export function registerFakeMail(app,{get,setting,registry,publicUrl,linksAllowe
     // Links brauchen eine öffentliche Adresse; im Testversand genügt die aktuelle.
     const linkBase=linksAllowed?publicUrl||(mode==='test'?req.protocol+'://'+req.get('host'):null):null;
     return {sender,name:settings.name,mode,reason,recipients,recipient:patient?.email||'',transport:smtp?.transport,linkBase,
-      linksAllowed,linkAvailable:Boolean(linkBase),protectRequired:!linksAllowed,hasPassword:Boolean(patient&&patientSecrets.pdfPassword(req.db,patient.id)),
+      linksAllowed,linkAvailable:Boolean(linkBase),hasPassword:Boolean(patient&&patientSecrets.pdfPassword(req.db,patient.id)),
       downloadHours:downloadLifetime/3600000,maxDownloads};
   }
   app.get('/api/invoices/:id/email',(req,res)=>{
@@ -73,7 +73,7 @@ export function registerFakeMail(app,{get,setting,registry,publicUrl,linksAllowe
   });
   app.post('/api/invoices/:id/email',async(req,res)=>{
     const {id,recipient,subject,body,mode}=req.body||{};
-    const delivery=req.body?.delivery??'attachment', protect=req.body?.protect===true||!linksAllowed;
+    const delivery=req.body?.delivery??'attachment', protect=req.body?.protect===true||delivery==='attachment';
     if(!['attachment','link'].includes(delivery))return res.status(400).json({error:'Unbekannte Versandart.'});
     const to=cleanEmail(recipient);
     const title=typeof subject==='string'&&subject.trim();
