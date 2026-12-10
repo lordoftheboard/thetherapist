@@ -31,6 +31,21 @@ Der **Serverschlüssel** verschlüsselt die Geheimnisse der Zwei-Faktor-Anmeldun
 
 Bestehende Installationen: Der Demo-Modus ist nicht mehr automatisch aktiv (früher bis `DEMO=0`), und der Server lauscht ohne Profil nur noch auf `127.0.0.1`. Für einen öffentlichen Demo-Server daher `PRAXIS_PROFILE=saas DEMO=1` samt `PUBLIC_URL` und `SERVER_KEY_FILE` setzen.
 
+## Windows-Paket
+
+```sh
+npm run package:windows
+```
+
+baut in `build/` zwei Dateien für Windows 10/11 (x64):
+
+- `Praxisraum-<version>-Setup.exe`: Installer für den angemeldeten Benutzer, ohne Administratorrechte. Er legt Verknüpfungen im Startmenü und auf dem Desktop an und auf Wunsch einen Autostart. Für den Installer muss NSIS (`makensis`) installiert sein, unter Linux mit `apt install nsis`.
+- `Praxisraum-<version>-win-x64.zip`: dasselbe zum Entpacken, ohne Installation.
+
+Das Paket bringt Node.js für Windows mit. Das Skript lädt es von nodejs.org und prüft die Prüfsumme. Die Laufzeitabhängigkeiten werden mit den Windows-Binärdateien installiert (`sharp`). Gestartet wird über `Praxisraum.cmd` im Profil `local`: Ein Konsolenfenster zeigt, dass Praxisraum läuft, und der Browser öffnet sich. Ein zweiter Start öffnet nur den Browser. Die Daten liegen in `%LOCALAPPDATA%\Praxisraum\Daten`, der Serverschlüssel getrennt davon in `…\Schluessel`, Einstellungen (z. B. für das Profil `lan`) in `…\praxisraum.env`. Update und Deinstallation lassen die Daten unverändert. Hinweise für Anwenderinnen und Anwender stehen in [`windows/LIESMICH.txt`](windows/LIESMICH.txt). Der Installer ist nicht signiert; Windows SmartScreen warnt deshalb beim ersten Start.
+
+Notfallbefehle brauchen in den Profilen `local` und `lan` keine Praxiskennung, z. B. `Praxisraum.cmd reset-mfa lisa`.
+
 ## Tests
 
 ```sh

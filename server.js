@@ -117,9 +117,11 @@ if(['create','reset-password','reset-mfa','enable-encryption'].includes(cli)) {
     console.log('Praxis angelegt.');
     if(recoveryKey)console.log('Verschlüsselung eingeschaltet. Wiederherstellungsschlüssel (getrennt verwahren, wird nicht erneut angezeigt):\n'+recoveryKey);
   }else{
-    // Notfallzugang über die Kommandozeile: npm start -- reset-password <praxis> <benutzer>
-    const username=name;
-    const account=registry.accounts.bySlug(slug||'');
+    // Notfallzugang über die Kommandozeile: npm start -- reset-password <praxis> <benutzer>.
+    // Mit nur einer Praxis (local, lan) genügt der Benutzername.
+    const single=profile.singlePractice&&slug&&!name;
+    const username=single?slug:name;
+    const account=single?registry.accounts.practices()[0]:registry.accounts.bySlug(slug||'');
     const target=account&&registry.users.list(account.id).find(item=>item.username===username);
     if(!target) fail('Praxis oder Benutzer nicht gefunden.');
     if(cli==='reset-password'){
@@ -802,6 +804,10 @@ app.use((error,req,res,next)=>{
   if(error.status===400) return res.status(400).json({error:'Ungültige Anfrage.'});
   res.status(500).json({error:'Die Anfrage konnte nicht abgeschlossen werden.'});
 });
+function listenError(error){
+  console.error(error.code==='EADDRINUSE'?'Port '+profile.port+' ist bereits belegt. Ein anderes Programm verwendet ihn; mit PORT lässt sich ein anderer wählen.':'Der Server konnte nicht starten: '+error.message);
+  process.exit(1);
+}
 const ready=()=>{
   if(setupCode)console.log('Einrichtungscode für die erste Anmeldung: '+setupCode);
   console.log('Praxisraum bereit (Profil '+profile.name+', '+(profile.tls?'https':'http')+'://'+(profile.bind.includes(':')?'['+profile.bind+']':profile.bind)+':'+profile.port+')');
@@ -810,5 +816,5 @@ if(profile.tls){
   let options;
   try{options={cert:readFileSync(profile.tls.cert),key:readFileSync(profile.tls.key)};}
   catch{console.error('TLS-Zertifikat oder -Schlüssel nicht lesbar.');process.exit(1);}
-  createHttpsServer({...options,minVersion:'TLSv1.2'},app).listen(profile.port,profile.bind,ready);
-}else app.listen(profile.port,profile.bind,ready);
+  createHttpsServer({...options,minVersion:'TLSv1.2'},app).listen(profile.port,profile.bind,ready).on('error',listenError);
+}else app.listen(profile.port,profile.bind,ready).on('error',listenError);
