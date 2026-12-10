@@ -58,6 +58,12 @@ npm start -- reset-mfa praxis-nord praxisleitung
 
 Die Rechte und das Rollenmodell beschreibt [ARCHITEKTUR.md](ARCHITEKTUR.md), Abschnitt 6.
 
+## Verschlüsselung der Patientendaten
+
+Die Praxisleitung schaltet unter „Benutzer & Rollen“ die Verschlüsselung ein. Dann werden Patientenakten, Verlauf, Fotos, Rechnungsinhalte, Mails, Bankbuchungen und das Google-Token in der Datenbank mit AES-256-GCM gespeichert; bestehende Daten werden im Hintergrund umgeschrieben. Beim Einschalten erscheint einmal ein **Wiederherstellungsschlüssel**. Er muss ausgedruckt oder abgeschrieben und getrennt verwahrt werden, denn ohne ihn sind die Daten verloren, wenn alle Passwörter vergessen werden.
+
+Der Schlüssel liegt nur im Arbeitsspeicher, solange jemand angemeldet ist. Nach einem Neustart des Servers fragt die Oberfläche nach dem Passwort. SMS-Erinnerungen laufen trotzdem weiter, öffentliche Fragebögen werden angenommen und beim nächsten Entsperren übernommen. Einzelheiten und Grenzen stehen in [ARCHITEKTUR.md](ARCHITEKTUR.md), Abschnitt 5.
+
 ## Google Kalender
 
 Die Kalenderansicht kann Belegt-Zeiten aus dem primären Google-Kalender anzeigen. Dafür in Google Cloud die Calendar API aktivieren und einen OAuth-Webclient mit der Redirect-URI `PUBLIC_URL/api/google/callback` anlegen. Die Servervariablen `GOOGLE_CLIENT_ID` und `GOOGLE_CLIENT_SECRET` setzen. Anschließend die Verbindung in den Einstellungen der jeweiligen Praxis herstellen. Google erhält bei dieser Funktion keine Patientendaten. Über einen separaten Link im Termindialog kann ein neutral beschrifteter Termin manuell in Google Kalender gespeichert werden.

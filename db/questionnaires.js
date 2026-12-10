@@ -1,5 +1,6 @@
 // Fragebogenvorlage, Bilder, Einladungen, Antworten und deren PDF-Anhänge.
 import {sessionPhotos} from './tenant.js';
+import {openRow,sealValue} from './fields.js';
 
 export const questionnaireTemplate={
   get:db=>JSON.parse(db.prepare('SELECT body FROM questionnaire_templates WHERE id=1').get()?.body||'null'),
@@ -26,22 +27,26 @@ export const questionnaireInvitations={
   consume:(db,id,now=Date.now())=>db.prepare('UPDATE questionnaire_invitations SET used=1 WHERE id=? AND used=0 AND expires>?').run(id,now).changes>0
 };
 
-const responseFrom=row=>({
-  id:row.id,created:row.created,source:row.source,
-  template:JSON.parse(row.template),answers:JSON.parse(row.answers),
-  ...(row.signature!==null?{signature:JSON.parse(row.signature)}:{}),
-  ...(row.finding!==null?{entry:row.finding}:{})
-});
+const responseFrom=(db,raw)=>{
+  const row=openRow(db,'questionnaire_responses',raw);
+  return {
+    id:row.id,created:row.created,source:row.source,
+    template:JSON.parse(row.template),answers:JSON.parse(row.answers),
+    ...(row.signature!==null?{signature:JSON.parse(row.signature)}:{}),
+    ...(row.finding!==null?{entry:row.finding}:{})
+  };
+};
 
 export const questionnaireResponses={
   latest(db,patient){
     const row=db.prepare('SELECT * FROM questionnaire_responses WHERE patient=? ORDER BY rowid DESC LIMIT 1').get(patient);
-    return row?responseFrom(row):null;
+    return row?responseFrom(db,row):null;
   },
-  forPatient:(db,patient)=>db.prepare('SELECT * FROM questionnaire_responses WHERE patient=? ORDER BY created DESC,rowid DESC').all(patient).map(responseFrom),
+  forPatient:(db,patient)=>db.prepare('SELECT * FROM questionnaire_responses WHERE patient=? ORDER BY created DESC,rowid DESC').all(patient).map(row=>responseFrom(db,row)),
   add:(db,{id,patient,entry,created,source,template,answers,signature})=>db.prepare(`INSERT INTO questionnaire_responses
     (id,patient,finding,created,source,template,answers,signature) VALUES (?,?,?,?,?,?,?,?)`)
-    .run(id,patient,entry,created,source,JSON.stringify(template),JSON.stringify(answers),signature===undefined?null:JSON.stringify(signature)),
+    .run(id,patient,entry,created,source,JSON.stringify(template),sealValue(db,'questionnaire_responses','answers',[id],JSON.stringify(answers)),
+      signature===undefined?null:sealValue(db,'questionnaire_responses','signature',[id],JSON.stringify(signature))),
   // PDF-Fassungen und Schmerzbilder erscheinen als Fotos am Verlaufseintrag.
   addAttachment(db,{id,entry,mime,bytes,label}){
     sessionPhotos.add(db,{id,type:'findings',entry,mime,bytes});

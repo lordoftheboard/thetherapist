@@ -1,4 +1,5 @@
 // Tarife, Rechnungsnummern und eingefrorene Rechnungsdokumente.
+import {openValue,sealValue} from './fields.js';
 
 export const rates={
   list:db=>db.prepare('SELECT * FROM billing_rates ORDER BY starts DESC, therapy,duration').all(),
@@ -25,8 +26,8 @@ export function nextInvoiceNumber(db,date){
 export const invoiceDocuments={
   get:(db,id)=>{
     const row=db.prepare('SELECT presentation FROM invoice_documents WHERE id=?').get(id);
-    return row?JSON.parse(row.presentation):null;
+    return row?JSON.parse(openValue(db,'invoice_documents','presentation',[id],row.presentation)):null;
   },
   // Ein vorhandenes Dokument wird nicht überschrieben.
-  add:(db,id,presentation)=>db.prepare('INSERT OR IGNORE INTO invoice_documents VALUES (?,?)').run(id,JSON.stringify(presentation))
+  add:(db,id,presentation)=>db.prepare('INSERT OR IGNORE INTO invoice_documents VALUES (?,?)').run(id,sealValue(db,'invoice_documents','presentation',[id],JSON.stringify(presentation)))
 };

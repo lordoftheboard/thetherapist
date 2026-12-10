@@ -9,13 +9,16 @@ import {isDraftInvoice,invoicedSessionIds,draftSessionIds,isDocumentedSession,se
 import {normalizeIban,validIban,registerBanking} from './banking.js';
 import {registerPublicQuestionnaires, registerPrivateQuestionnaires} from './questionnaires.js';
 import {openRegistry} from './db/registry.js';
-import {tenantPool,records as recordStore,RevisionConflictError,settings,patientPhotos,sessionPhotos,anamnesisScans,shipments} from './db/tenant.js';
+import {tenantPool,records as recordStore,RevisionConflictError,settings,secrets,patientPhotos,sessionPhotos,anamnesisScans,shipments,smsJobs} from './db/tenant.js';
 import {publicUser} from './db/registry.js';
 import {audit} from './db/audit.js';
 import {hashPassword,verifyPassword,passwordProblem} from './auth/passwords.js';
 import {verifyCode} from './auth/totp.js';
 import {roles,can} from './auth/roles.js';
 import {permissionFor,validUsername,registerAccount,registerUsers} from './auth/routes.js';
+import {isLocked,unlockWithPassword,unlockWithRecovery,processInbox,resumeSwitch,registerEncryption,EncryptionError,enable as enableEncryption,finishSwitchNow} from './encryption.js';
+import {inbox} from './db/keyring.js';
+import {vault} from './crypto/vault.js';
 import express from 'express';
 import {randomUUID, randomBytes, createHash} from 'node:crypto';
 import {mkdirSync, existsSync} from 'node:fs';
@@ -190,7 +193,9 @@ app.post('/api/login',(req,res)=>{
   res.clearCookie('praxis_demo',demoCookieOptions);
   session(res,user.id);
   logLogin(200,'login');
-  res.json({ok:true,mustChangePassword:user.must_change_password===1});
+  // Entsperrt die Praxisdaten mit dem Passwort (nur bei eingeschalteter Verschlüsselung).
+  const unlocked=unlockWithPassword(database(user.tenant),user,String(req.body.password));
+  res.json({ok:true,mustChangePassword:user.must_change_password===1,locked:!unlocked});
 });
 app.post('/api/demo',(req,res)=>{
   if(!demo) return res.sendStatus(404);
@@ -198,11 +203,19 @@ app.post('/api/demo',(req,res)=>{
   const id=randomUUID();
   seed(database(id));
   const owner=registry.accounts.create({id,slug:'demo-'+id,name:'Praxis am Park',demo:true,owner:{username:'lisa.wagner',displayName:'Lisa Wagner'}});
+  // Für Tests: Demo mit eingeschalteter Verschlüsselung. Der Schlüssel bleibt
+  // nur im Speicher, solange die Demo-Sitzung besteht.
+  if(process.env.DEMO_ENCRYPTED==='1'){
+    const db=database(id);
+    enableEncryption(db,owner,randomBytes(24).toString('base64url'));
+    finishSwitchNow(db);
+  }
   session(res,owner.id,true);
   res.json({ok:true});
 });
 const sessionInfo=req=>req.user?{
   name:req.account.name,user:req.user.display_name,demo:req.account.demo,...publicUser(req.user),
+  locked:isLocked(database(req.account.id)),
   roleLabel:roles[req.user.role].label,permissions:roles[req.user.role].permissions
 }:null;
 app.get('/api/session',(req,res)=>res.json({demoAvailable:demo,account:sessionInfo(req)}));
@@ -210,12 +223,45 @@ app.post('/api/logout',(req,res)=>{
   if(req.token){
     registry.sessions.delete(req.token);
     auditEntry(database(req.account.id),req,200);
+    lockIdle(req.account.id);
   }
   res.clearCookie('praxis_session',cookieOptions);
   res.clearCookie('praxis_demo',demoCookieOptions);
   res.json({ok:true});
 });
-registerPublicQuestionnaires(app,registry,database,(db,id)=>get(db,'patients',id));
+// Ohne gültige Sitzung einer Praxis wird ihr Schlüssel aus dem Speicher entfernt.
+function lockIdle(tenant){
+  if(vault.isUnlocked(tenant)&&!registry.sessions.activeInTenant(tenant))vault.lock(tenant);
+}
+setInterval(()=>{for(const tenant of vault.tenants())lockIdle(tenant);},60000).unref();
+// Entsperrt nach einem Neustart des Servers oder mit dem Wiederherstellungsschlüssel.
+app.post('/api/unlock',(req,res)=>{
+  if(!req.account) return res.status(401).json({error:'Bitte melde dich an.'});
+  const db=database(req.account.id);
+  const key='unlock:'+req.user.id;
+  if(failureCount(key)>=failureLimits.login) return res.status(429).json({error:'Zu viele Fehlversuche. Bitte warte eine Minute.'});
+  const password=String(req.body?.password??'');
+  if(!verifyPassword(password,req.user)){
+    recordFailure(key);
+    auditEntry(db,req,403,'/unlock');
+    return res.status(403).json({error:'Das Passwort ist nicht korrekt.'});
+  }
+  if(req.body?.recoveryKey){
+    try{unlockWithRecovery(db,req.user,password,req.body.recoveryKey);}
+    catch(error){
+      if(!(error instanceof EncryptionError))throw error;
+      recordFailure(key);
+      auditEntry(db,req,error.status,'/unlock/recovery');
+      return res.status(error.status).json({error:error.message});
+    }
+  }else if(!unlockWithPassword(db,req.user,password)){
+    auditEntry(db,req,409,'/unlock');
+    return res.status(409).json({error:'Für dein Konto ist noch kein Schlüssel hinterlegt. Eine Person mit Zugang muss sich zuerst anmelden, oder du verwendest den Wiederherstellungsschlüssel.',recoveryNeeded:true});
+  }
+  auditEntry(db,req,200,req.body?.recoveryKey?'/unlock/recovery':'/unlock');
+  res.json({ok:true});
+});
+registerPublicQuestionnaires(app,registry,database);
 app.use('/api',(req,res,next)=>{
   if(!req.account) return res.status(401).json({error:'Bitte melde dich an.'});
   req.db=database(req.account.id);
@@ -228,12 +274,22 @@ app.use('/api',(req,res,next)=>{
   if(permission!=='self'&&!can(req.user.role,permission)){
     return res.status(403).json({error:'Für diese Funktion fehlt deiner Rolle die Berechtigung.'});
   }
+  // Gesperrte Praxis: nur Entsperren, eigenes Konto und Status der Verschlüsselung.
+  if(isLocked(req.db)){
+    if(!(req.path.startsWith('/account/')||(req.method==='GET'&&req.path==='/encryption'))){
+      return res.status(423).json({error:'Die Praxisdaten sind gesperrt. Bitte mit deinem Passwort entsperren.',locked:true});
+    }
+    return next();
+  }
+  if(inbox.count(req.db)) processInbox(req.db);
+  resumeSwitch(req.db);
   if(req.account.demo) updateDemoTimeline(req.db);
   snapshotLegacyInvoices(req,{get,records,setting,set});
   next();
 });
 registerAccount(app,{registry,demoMode:()=>demo});
 registerUsers(app,{registry});
+registerEncryption(app,{registry});
 registerPrivateQuestionnaires(app,registry,(db,id)=>get(db,'patients',id),publicUrl);
 registerBanking(app,records);
 registerTariffs(app,get,berlin);
@@ -268,7 +324,7 @@ app.get('/api/data',(req,res)=>{
     data.anamnesisScans=[];
   }
   const presentation=invoicePresentation(req.db,req.account,setting);
-  data.settings={therapistName:presentation.name,practiceName:presentation.practiceName,ocrEnabled:!!ocrLanguages,googleEnabled:googleEnabled&&!req.account.demo,googleConnected:!!setting(req.db,'google'),smsEnabled:smsEnabled&&!req.account.demo,smsActive:setting(req.db,'sms')==='on'};
+  data.settings={therapistName:presentation.name,practiceName:presentation.practiceName,ocrEnabled:!!ocrLanguages,googleEnabled:googleEnabled&&!req.account.demo,googleConnected:secrets.has(req.db,'google'),smsEnabled:smsEnabled&&!req.account.demo,smsActive:setting(req.db,'sms')==='on'};
   res.json(data);
 });
 const fields={patients:['name','email','phone','birth','sms','iban','street','postcode','city','country'],appointments:['patient','date','time','title','duration','sms','notes'],findings:['patient','title','date','notes'],invoices:['patient','title','date','amount','status']};
@@ -555,16 +611,16 @@ app.get('/api/google/callback',async(req,res)=>{
   try{
     const tokens=await googleToken({code:String(req.query.code),code_verifier:state.verifier,redirect_uri:callbackUrl(),grant_type:'authorization_code'});
     if(!tokens.refresh_token) return res.redirect('/?google=error');
-    set(req.db,'google',tokens.refresh_token);
+    secrets.set(req.db,'google',tokens.refresh_token);
     res.redirect('/?google=connected');
   }catch{res.redirect('/?google=error');}
 });
 app.delete('/api/google',(req,res)=>{
-  settings.delete(req.db,'google');
+  secrets.delete(req.db,'google');
   res.json({ok:true});
 });
 app.get('/api/google/busy',async(req,res)=>{
-  const token=setting(req.db,'google');
+  const token=secrets.get(req.db,'google');
   const start=new Date(String(req.query.start)), end=new Date(String(req.query.end));
   if(!googleEnabled||!token) return res.sendStatus(404);
   if(!Number.isFinite(end-start)||end<=start||end-start>14*86400000) return res.sendStatus(400);
@@ -592,19 +648,20 @@ async function sendReminders(){
   for(const id of registry.accounts.withLogin()){
     const db=database(id);
     if(setting(db,'sms')!=='on') continue;
-    for(const appointment of records(db,'appointments')){
-      if(!appointment.sms||appointment.cancelled) continue;
-      const until=berlinTimestamp(appointment.date,appointment.time)-Date.now();
-      const p=get(db,'patients',appointment.patient);
-      if(until<=0||until>86400000||!p?.sms||!/^\+[1-9]\d{6,14}$/.test(p.phone)) continue;
-      if(!shipments.claim(db,appointment.id)) continue;
+    // Liest nur Versandaufträge, damit der Versand ohne entsperrte Praxis läuft.
+    for(const job of smsJobs.due(db)){
+      const until=berlinTimestamp(job.date,job.time)-Date.now();
+      if(until<=0){smsJobs.delete(db,job.appointment);continue;}
+      if(until>86400000) continue;
+      if(!shipments.claim(db,job.appointment)) {smsJobs.delete(db,job.appointment);continue;}
+      smsJobs.delete(db,job.appointment);
       let status='Versand unklar';
       try{
         const sid=process.env.TWILIO_ACCOUNT_SID;
-        const response=await fetch('https://api.twilio.com/2010-04-01/Accounts/'+encodeURIComponent(sid)+'/Messages.json',{method:'POST',headers:{Authorization:'Basic '+Buffer.from(sid+':'+process.env.TWILIO_AUTH_TOKEN).toString('base64')},body:new URLSearchParams({To:p.phone,From:process.env.TWILIO_FROM,Body:'Terminerinnerung: '+appointment.date.split('-').reverse().join('.')+' um '+appointment.time+' Uhr.'}),signal:AbortSignal.timeout(10000)});
+        const response=await fetch('https://api.twilio.com/2010-04-01/Accounts/'+encodeURIComponent(sid)+'/Messages.json',{method:'POST',headers:{Authorization:'Basic '+Buffer.from(sid+':'+process.env.TWILIO_AUTH_TOKEN).toString('base64')},body:new URLSearchParams({To:job.phone,From:process.env.TWILIO_FROM,Body:'Terminerinnerung: '+job.date.split('-').reverse().join('.')+' um '+job.time+' Uhr.'}),signal:AbortSignal.timeout(10000)});
         status=response.ok?'An Anbieter übergeben':response.status<500?'Versand fehlgeschlagen':'Versand unklar';
       }catch{}
-      shipments.setStatus(db,appointment.id,status);
+      shipments.setStatus(db,job.appointment,status);
     }
   }
 }
@@ -623,6 +680,8 @@ app.use((error,req,res,next)=>{
   if(error.type==='entity.too.large'&&req.path.startsWith('/api/banking/')) return res.status(413).json({error:'Die CSV-Datei darf höchstens 5 MB groß sein.'});
   if(error.type==='entity.too.large') return res.status(413).json({error:'Die Datei ist zu groß. Scanbilder dürfen bis zu 7 MB groß sein.'});
   if(error instanceof RevisionConflictError) return res.status(409).json({error:error.message});
+  if(error.status===423) return res.status(423).json({error:error.message,locked:true});
+  if(error instanceof EncryptionError) return res.status(error.status).json({error:error.message});
   if(error.status===400) return res.status(400).json({error:'Ungültige Anfrage.'});
   res.status(500).json({error:'Die Anfrage konnte nicht abgeschlossen werden.'});
 });

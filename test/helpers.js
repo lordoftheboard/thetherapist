@@ -56,8 +56,8 @@ export async function startServer({dataDir = tempDir(), env = {}} = {}){
   return {base, dataDir, stop, output: () => output};
 }
 
-export function client(base){
-  let cookie = '';
+export function client(base, initialCookie = ''){
+  let cookie = initialCookie;
   async function request(method, path, body, headers = {}){
     const response = await fetch(base + path, {
       method,

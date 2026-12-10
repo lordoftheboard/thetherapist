@@ -311,5 +311,63 @@ export const tenantMigrations=[
         CREATE INDEX audit_log_target ON audit_log(target);
       `);
     }
+  },
+  {
+    version:4,
+    name:'Vorbereitung der Feldverschlüsselung',
+    up(db){
+      db.exec(`
+        -- Geheimnisse wie OAuth-Tokens getrennt von den allgemeinen Einstellungen.
+        CREATE TABLE secrets (name TEXT PRIMARY KEY, value);
+        INSERT INTO secrets SELECT 'google',value FROM settings WHERE key='google';
+        DELETE FROM settings WHERE key='google';
+
+        -- Betrag als Strukturspalte, damit nicht im sensiblen body gefiltert wird.
+        ALTER TABLE bank_bookings ADD COLUMN cents INTEGER;
+        UPDATE bank_bookings SET cents=CAST(json_extract(body,'$.cents') AS INTEGER);
+
+        -- Versandaufträge: Zielnummer für SMS-Erinnerungen bewusst im Klartext,
+        -- damit der Versand ohne entsperrten Praxisschlüssel läuft.
+        CREATE TABLE sms_jobs (
+          appointment TEXT PRIMARY KEY REFERENCES appointments(id) ON DELETE CASCADE,
+          phone TEXT NOT NULL
+        );
+
+        -- Kopien des Praxisschlüssels, je Benutzer mit dessen Passwort oder
+        -- mit dem Wiederherstellungsschlüssel verpackt.
+        CREATE TABLE key_wraps (
+          holder TEXT PRIMARY KEY,
+          kind TEXT NOT NULL CHECK(kind IN ('password','recovery')),
+          salt BLOB, params TEXT,
+          wrapped BLOB NOT NULL,
+          created INTEGER NOT NULL
+        );
+        -- Mit dem Praxisschlüssel verpackte Schlüssel: Datenschlüssel und das
+        -- Schlüsselpaar für Eingänge, die ohne entsperrte Praxis ankommen.
+        CREATE TABLE practice_keys (
+          id INTEGER PRIMARY KEY,
+          purpose TEXT NOT NULL CHECK(purpose IN ('data','index','inbox')),
+          public BLOB,
+          wrapped BLOB NOT NULL,
+          created INTEGER NOT NULL
+        );
+        -- Eingänge (z. B. öffentliche Fragebögen), die erst nach dem
+        -- Entsperren verarbeitet werden.
+        CREATE TABLE inbox (
+          id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL,
+          created INTEGER NOT NULL,
+          body BLOB NOT NULL
+        );
+      `);
+      // Versandaufträge für künftige Termine. Bis hierher ist alles Klartext.
+      const valid=/^\+[1-9]\d{6,14}$/;
+      const insert=db.prepare('INSERT INTO sms_jobs VALUES (?,?)');
+      for(const row of db.prepare(`SELECT a.id,p.phone FROM appointments a JOIN patients p ON p.id=a.patient
+        WHERE a.sms=1 AND COALESCE(a.cancelled,0)=0 AND p.sms=1 AND a.date>=date('now','-1 day')
+        AND a.id NOT IN (SELECT appointment FROM shipments)`).all()){
+        if(valid.test(row.phone||''))insert.run(row.id,row.phone);
+      }
+    }
   }
 ];

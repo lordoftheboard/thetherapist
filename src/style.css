@@ -556,3 +556,12 @@ dialog .mailBody { white-space: pre-wrap; overflow-wrap: anywhere; color: inheri
 .auditTable code { font-size: 12px; }
 .settingsGrid + .panel, .tablePanel + .panel, .roleList + .panel { margin-top: 16px; }
 main section.panel + section.panel:not(.settingsGrid > *) { margin-top: 16px; }
+
+/* Verschlüsselung */
+.encryptionBody { padding: 0 16px 14px; display: flex; flex-direction: column; gap: 10px; font-size: 13px; color: var(--muted); line-height: 1.5; }
+.encryptionBody p { margin: 0; }
+.recoveryKey { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid #f2c94c; background: #fffbea; border-radius: 10px; color: #4a3f1a; }
+.recoveryKey code { font-size: 17px; letter-spacing: .04em; word-break: break-all; background: #fff; padding: 10px; border-radius: 8px; border: 1px dashed #d9b84a; }
+.recoveryKey .checkbox { display: flex; gap: 8px; align-items: center; font-weight: 600; }
+.primary.danger { background: #c2334f; border-color: #c2334f; }
+.outline.danger { color: #a3263f; }

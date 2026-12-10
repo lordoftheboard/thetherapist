@@ -1,8 +1,8 @@
 import {isIssuedInvoice,receivableInvoices,compareInvoicesDescending} from './invoice-units.js';
-import {createHash,randomUUID} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import {parse} from 'csv-parse/sync';
 import express from 'express';
-import {bankAccounts,bankBookings,bankAssignments} from './db/banking.js';
+import {bankAccounts,bankBookings,bankAssignments,storedFingerprint,bookingFingerprint} from './db/banking.js';
 import {records as recordStore} from './db/records.js';
 
 const formats=['bawag','erste','other'];
@@ -129,8 +129,7 @@ function parseBookings(bytes,account){
       ...Array.from(purpose.matchAll(/(?<![A-Z0-9])\d{11}(?![A-Z0-9])/gi),match=>match[0])
     ])]:[];
     const external=value('external').slice(0,250);
-    const stable=external?['bank-id',external]:[date,cents,currency,purpose.replace(/\s+/g,' ').toUpperCase(),ibans,name.replace(/\s+/g,' ').toUpperCase()];
-    const fingerprint=createHash('sha256').update(JSON.stringify(stable)).digest('hex');
+    const fingerprint=bookingFingerprint({date,cents,currency,purpose,ibans,name,external});
     result.push({date,cents,currency,purpose,name,ibans,numbers,fingerprint,external,sourceCells:row});
   });
   return {result,invalidRows};
@@ -283,7 +282,7 @@ export function registerBanking(app,records){
       for(const {fingerprint,external,...booking} of result){
         const occurrence=external?1:(occurrences.get(fingerprint)||0)+1;
         occurrences.set(fingerprint,occurrence);
-        if(bankBookings.importBooking(db,account.id,fingerprint,occurrence,booking.date,{...booking,external},booking.sourceCells))imported++;
+        if(bankBookings.importBooking(db,account.id,storedFingerprint(db,fingerprint),occurrence,booking.date,{...booking,external},booking.sourceCells))imported++;
       }
       db.exec('COMMIT');
     }catch(error){db.exec('ROLLBACK');throw error;}

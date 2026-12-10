@@ -81,7 +81,9 @@ export function openRegistry(dataDir){
         return {account:{id:account_id,slug,name,demo:demo===1},user};
       },
       delete:tokenHash=>db.prepare('DELETE FROM sessions WHERE token=?').run(tokenHash),
-      prune:(now=Date.now())=>db.prepare('DELETE FROM sessions WHERE expires<=?').run(now)
+      prune:(now=Date.now())=>db.prepare('DELETE FROM sessions WHERE expires<=?').run(now),
+      // Gültige Sitzungen einer Praxis; ohne sie wird der Praxisschlüssel gesperrt.
+      activeInTenant:(tenant,now=Date.now())=>db.prepare('SELECT COUNT(*) AS count FROM sessions s JOIN users u ON u.id=s.user WHERE u.tenant=? AND u.active=1 AND s.expires>?').get(tenant,now).count
     },
     questionnaireTokens:{
       create(id,tenant,expires){

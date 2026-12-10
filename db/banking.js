@@ -1,4 +1,14 @@
 // Praxiskonten, importierte Buchungen und manuelle Zuordnungen zu Patienten.
+import {encryptionState,openValue,sealValue,LockedError} from './fields.js';
+import {vault} from '../crypto/vault.js';
+import {searchToken} from '../crypto/keys.js';
+import {createHash} from 'node:crypto';
+
+// SHA-256 über die festen Angaben einer Buchung; erkennt doppelte Importe.
+export function bookingFingerprint({date,cents,currency,purpose,ibans,name,external}){
+  const stable=external?['bank-id',external]:[date,cents,currency,purpose.replace(/\s+/g,' ').toUpperCase(),ibans,name.replace(/\s+/g,' ').toUpperCase()];
+  return createHash('sha256').update(JSON.stringify(stable)).digest('hex');
+}
 
 export const bankAccounts={
   list:db=>db.prepare('SELECT * FROM bank_accounts ORDER BY label').all(),
@@ -10,31 +20,46 @@ export const bankAccounts={
 };
 
 const key='account=? AND fingerprint=? AND occurrence=?';
+const openBody=(db,account,fingerprint,occurrence,body)=>JSON.parse(openValue(db,'bank_bookings','body',[account,fingerprint,occurrence],body));
+const sealBody=(db,account,fingerprint,occurrence,booking)=>sealValue(db,'bank_bookings','body',[account,fingerprint,occurrence],JSON.stringify(booking));
+
+// Der Fingerabdruck einer Buchung ist ein SHA-256 über ihre festen Angaben.
+// Im Modus aead wird er mit dem Indexschlüssel zu einem HMAC, damit er nicht
+// als Prüfwert für vermutete Buchungsinhalte dienen kann.
+export function storedFingerprint(db,sha){
+  if(encryptionState(db).mode!=='aead')return sha;
+  const entry=vault.get(db.tenant);
+  if(!entry)throw new LockedError();
+  return searchToken(entry.indexKey,sha);
+}
 
 export const bankBookings={
   // Alle Buchungen mit gegebenenfalls manueller Zuordnung, chronologisch.
   withAssignments:db=>db.prepare(`SELECT b.account,b.fingerprint,b.occurrence,b.body,
     a.account IS NOT NULL AS overridden,a.patient
     FROM bank_bookings b LEFT JOIN bank_patient_assignments a USING(account,fingerprint,occurrence)
-    ORDER BY b.date,b.rowid`).all().map(({body,...row})=>({...row,booking:JSON.parse(body)})),
+    ORDER BY b.date,b.rowid`).all().map(({body,...row})=>({...row,booking:openBody(db,row.account,row.fingerprint,row.occurrence,body)})),
   get(db,account,fingerprint,occurrence){
     const row=db.prepare('SELECT body FROM bank_bookings WHERE '+key).get(account,fingerprint,occurrence);
-    return row?JSON.parse(row.body):null;
+    return row?openBody(db,account,fingerprint,occurrence,row.body):null;
   },
   // Importiert eine Buchung; true, wenn sie neu ist. Bei einer schon
   // vorhandenen Buchung werden fehlende Originalzellen nachgetragen.
   importBooking(db,account,fingerprint,occurrence,date,booking,sourceCells){
-    const inserted=db.prepare('INSERT OR IGNORE INTO bank_bookings VALUES (?,?,?,?,?)')
-      .run(account,fingerprint,occurrence,date,JSON.stringify(booking)).changes>0;
+    const inserted=db.prepare('INSERT OR IGNORE INTO bank_bookings (account,fingerprint,occurrence,date,body,cents) VALUES (?,?,?,?,?,?)')
+      .run(account,fingerprint,occurrence,date,sealBody(db,account,fingerprint,occurrence,booking),booking.cents).changes>0;
     if(!inserted){
-      db.prepare(`UPDATE bank_bookings SET body=json_set(body,'$.sourceCells',json(?))
-        WHERE ${key} AND json_type(body,'$.sourceCells') IS NULL`).run(JSON.stringify(sourceCells),account,fingerprint,occurrence);
+      const existing=bankBookings.get(db,account,fingerprint,occurrence);
+      if(existing&&existing.sourceCells===undefined){
+        db.prepare('UPDATE bank_bookings SET body=? WHERE '+key)
+          .run(sealBody(db,account,fingerprint,occurrence,{...existing,sourceCells}),account,fingerprint,occurrence);
+      }
     }
     return inserted;
   },
   // Löscht nur Zahlungseingänge (positive Beträge); false, wenn nichts gelöscht wurde.
   removeReceipt:(db,account,fingerprint,occurrence)=>db.prepare(`DELETE FROM bank_bookings WHERE ${key}
-    AND json_extract(body,'$.cents')>0`).run(account,fingerprint,occurrence).changes>0
+    AND cents>0`).run(account,fingerprint,occurrence).changes>0
 };
 
 export const bankAssignments={

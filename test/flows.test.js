@@ -4,7 +4,9 @@ import {randomUUID} from 'node:crypto';
 import {startServer, client, cleanup} from './helpers.js';
 
 let server;
-before(async () => { server = await startServer(); });
+// test/flows-encrypted.test.js führt dieselben Abläufe mit Verschlüsselung aus.
+const encrypted = process.env.ENCRYPTED_FLOWS === '1';
+before(async () => { server = await startServer({env: encrypted ? {DEMO_ENCRYPTED: '1'} : {}}); });
 after(async () => { await server?.stop(); cleanup(server.dataDir); });
 
 async function demo(){

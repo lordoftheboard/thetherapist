@@ -6,6 +6,7 @@ import {audit} from '../db/audit.js';
 import {hashPassword,verifyPassword,passwordProblem} from './passwords.js';
 import {newSecret,verifyCode,otpauthUri} from './totp.js';
 import {roles,isRole,permissionLabels} from './roles.js';
+import {wrapForUser,changeUserPassword,removeUserKey} from '../encryption.js';
 
 // Welche Berechtigung eine Anfrage braucht. Pfade relativ zu /api.
 // 'self' steht für Funktionen, die jeder angemeldete Benutzer für sich nutzt.
@@ -41,7 +42,8 @@ const rules=[
   ['*',/^\/google(?:\/(?:connect|callback))?$/,'settings'],
   ['POST',/^\/sms$/,'settings'],
   ['*',/^\/users(?:\/|$)/,'users'],
-  ['GET',/^\/audit$/,'users']
+  ['GET',/^\/audit$/,'users'],
+  ['*',/^\/encryption(?:\/recovery)?$/,'users']
 ];
 
 export function permissionFor(req){
@@ -69,6 +71,7 @@ export function registerAccount(app,{registry}){
     const problem=passwordProblem(next);
     if(problem)return res.status(400).json({error:problem});
     if(next===current)return res.status(400).json({error:'Bitte wähle ein neues Passwort.'});
+    changeUserPassword(req.db,req.user.id,current,next);
     registry.users.setPassword(req.user.id,hashPassword(next),{keepSession:req.token});
     res.json({ok:true});
   });
@@ -117,6 +120,7 @@ export function registerUsers(app,{registry}){
     if(problem)return res.status(400).json({error:problem});
     if(registry.users.usernameTaken(req.account.id,username))return res.status(409).json({error:'Diesen Benutzernamen gibt es in der Praxis bereits.'});
     const user=registry.users.create({tenant:req.account.id,username,displayName:displayName.trim(),role,...hashPassword(password),mustChangePassword:true});
+    wrapForUser(req.db,user.id,password);
     res.status(201).json(publicUser(user));
   });
   app.put('/api/users/:id',(req,res)=>{
@@ -128,6 +132,8 @@ export function registerUsers(app,{registry}){
     const losesOwner=user.role==='owner'&&user.active===1&&(role!=='owner'||!active);
     if(losesOwner&&registry.users.activeOwners(req.account.id)<=1)return res.status(409).json({error:'Die Praxis braucht mindestens eine aktive Praxisleitung.'});
     registry.users.update(user.id,{displayName:displayName.trim(),role,active});
+    // Deaktivierte Benutzer verlieren ihre Kopie des Praxisschlüssels.
+    if(!active)removeUserKey(req.db,user.id);
     res.json(publicUser(registry.users.get(user.id)));
   });
   // Setzt ein vorläufiges Passwort, das bei der nächsten Anmeldung zu ändern ist.
@@ -137,6 +143,7 @@ export function registerUsers(app,{registry}){
     if(user.id===req.user.id)return res.status(409).json({error:'Dein eigenes Passwort änderst du unter „Mein Konto“.'});
     const problem=passwordProblem(req.body?.password);
     if(problem)return res.status(400).json({error:problem});
+    wrapForUser(req.db,user.id,req.body.password);
     registry.users.setPassword(user.id,hashPassword(req.body.password),{mustChange:true});
     res.json(publicUser(registry.users.get(user.id)));
   });

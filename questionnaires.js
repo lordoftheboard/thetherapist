@@ -4,6 +4,9 @@ import {defaultQuestionnaire} from './questionnaire-default.js';
 import {buildQuestionnaireAttachments, documentedAnswers} from './questionnaire-pdf.js';
 import {records} from './db/records.js';
 import {questionnaireTemplate,questionnaireImages,questionnaireInvitations,questionnaireResponses} from './db/questionnaires.js';
+import {inbox} from './db/keyring.js';
+import {sealForPractice} from './db/fields.js';
+import {isLocked,registerInboxHandler} from './encryption.js';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const invitationLifetime=10*60*1000;
@@ -200,6 +203,15 @@ function storeResponse(db,patient,result){
   }
   return {id,entry,created};
 }
+// Antworten, die bei gesperrter Praxis eingehen, liegen verschlüsselt im
+// Eingang und werden beim nächsten Entsperren gespeichert.
+const toInbox=result=>({...result,attachments:result.attachments.map(item=>({...item,bytes:Buffer.from(item.bytes).toString('base64')}))});
+const fromInbox=payload=>({...payload,attachments:payload.attachments.map(item=>({...item,bytes:Buffer.from(item.bytes,'base64')}))});
+registerInboxHandler('questionnaire',(db,{patient,result})=>{
+  if(!records.exists(db,'patients',patient))return;
+  storeResponse(db,patient,fromInbox(result));
+});
+
 function publicTemplate(db,template){
   return {...template,questions:template.questions.map(question=>question.type==='image'?{...question,images:question.images.map(image=>{
     if(image.id==='body-reference')return image;
@@ -208,7 +220,7 @@ function publicTemplate(db,template){
   })}:question)};
 }
 
-export function registerPublicQuestionnaires(app,registry,database,getPatient){
+export function registerPublicQuestionnaires(app,registry,database){
   function invitation(req,res,next){
     const raw=req.get('X-Questionnaire-Code')||req.get('Authorization')?.replace(/^Bearer /,'');
     const token=raw?.match(/^[A-Za-z0-9_-]{43}$/)?.[0];
@@ -228,21 +240,26 @@ export function registerPublicQuestionnaires(app,registry,database,getPatient){
     }
     res.status(410).json({error:'Dieser Fragebogen-Link ist abgelaufen oder wurde bereits verwendet.'});
   }
+  // Nur Strukturdaten des Patienten, damit das auch bei gesperrter Praxis geht.
+  const consent=(db,patient)=>{
+    const row=db.prepare('SELECT sms FROM patients WHERE id=?').get(patient);
+    return row?{sms:row.sms===1}:null;
+  };
   app.get('/api/public-questionnaire',invitation,(req,res)=>{
     const {db,invite,template}=req.questionnaire;
-    if(!getPatient(db,invite.patient))return res.sendStatus(410);
+    if(!consent(db,invite.patient))return res.sendStatus(410);
     res.json(publicTemplate(db,template));
   });
   app.post('/api/public-questionnaire',invitation,async(req,res)=>{
     const {db,invite,template}=req.questionnaire;
-    const patient=getPatient(db,invite.patient);
+    const patient=consent(db,invite.patient);
     if(!patient)return res.sendStatus(410);
     const submission=validate(res,()=>submissionFor(template,req.body,patient));
     if(!submission)return;
     const prepared=await prepareResponse(db,'patient',template,submission);
     db.exec('BEGIN IMMEDIATE');
     try{
-      const current=getPatient(db,invite.patient);
+      const current=consent(db,invite.patient);
       if(!current){db.exec('ROLLBACK');return res.sendStatus(410);}
       if(current.sms!==patient.sms&&!validate(res,()=>patientProfile(submission.answers,current))){
         db.exec('ROLLBACK');return;
@@ -251,7 +268,14 @@ export function registerPublicQuestionnaires(app,registry,database,getPatient){
         db.exec('ROLLBACK');
         return res.status(410).json({error:'Dieser Fragebogen-Link ist nicht mehr gültig.'});
       }
-      const result=storeResponse(db,invite.patient,prepared);
+      let result;
+      if(isLocked(db)){
+        const id=randomUUID();
+        inbox.add(db,{id,kind:'questionnaire',body:sealForPractice(db,'inbox','body',[id],JSON.stringify({patient:invite.patient,result:toInbox(prepared)}))});
+        result={id:prepared.id,entry:prepared.entry,created:prepared.created};
+      }else{
+        result=storeResponse(db,invite.patient,prepared);
+      }
       db.exec('COMMIT');
       res.status(201).json(result);
     }catch(error){db.exec('ROLLBACK');throw error;}

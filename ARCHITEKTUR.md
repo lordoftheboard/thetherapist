@@ -65,7 +65,7 @@ Die Fachlogik (PDF-Erzeugung, Tarife, Rechnungsstatus, Bankabgleich, Dashboard, 
 
 **Damit der Ausbau ohne Schemaänderung möglich bleibt:**
 
-- Kryptografie liegt ausschließlich in einem eigenen Modul mit klarer Schnittstelle und verwendet WebCrypto, das in Node.js und im Browser gleich funktioniert.
+- Kryptografie liegt ausschließlich in [`crypto/`](crypto) und in der Speicherschicht ([`db/fields.js`](db/fields.js)). Alle Verfahren (AES-256-GCM, HKDF-SHA-256, HMAC-SHA-256, X25519) gibt es auch in WebCrypto, das Format ist byteweise dokumentiert. Der Server nutzt `node:crypto` synchron, weil die Speicherschicht in synchronen SQLite-Transaktionen arbeitet und ein `await` mitten in einer Transaktion fremde Anfragen hineinlassen würde. Nur scrypt fehlt in WebCrypto und braucht im Browser später eine Bibliothek.
 - Die Fachlogik erhält entschlüsselte Objekte und hängt nicht von Express oder SQL ab, damit sie später im Client laufen kann.
 - Schlüsselhierarchie und Speicherformat sind bereits so angelegt, wie der Client sie später braucht.
 
@@ -78,10 +78,11 @@ Jede Spalte wird in [`db/schema.js`](db/schema.js) einer von drei Klassen zugeor
 | **Struktur** | IDs, Fremdschlüssel, Zeitstempel, Status, Revisionen, Rechnungsnummern | Klartext, nötig für Integrität, Sortierung und Sperren |
 | **Allgemein** | Einstellungen ohne Geheimnisse, Fragebogenvorlagen, Tarife, Praxisanschrift | Klartext |
 | **Sensibel** | Patientenstammdaten, Verlauf, Befunde, Fotos, Scans, OCR-Text, Fragebogenantworten, Unterschriften, Rechnungsinhalte, Rechnungsdokumente, Mailtexte, Bankbuchungstexte, IBAN, OAuth-Tokens | Verschlüsselungsformat aus Abschnitt 5 |
+| **Versand** | Rufnummern in SMS-Versandaufträgen | Klartext, damit der Versand ohne entsperrte Praxis läuft (Abschnitt 5) |
 
 Leicht zu übersehen sind:
 
-- **Geheimnisse in den Einstellungen.** Das Google-Refresh-Token liegt heute in `settings`. Es ist eine Einstellung, aber sensibel.
+- **Geheimnisse in den Einstellungen.** Das Google-Refresh-Token lag früher in `settings`; seit Migration 4 liegt es verschlüsselt in `secrets`.
 - **Kopien von Inhalten.** `sent_mail` (Mailtext und PDF), `invoice_documents` (Patientenanschrift), `bank_bookings.body` und Fragebogeneinladungen enthalten Patientendaten.
 - **Metadaten.** Zeitstempel und Zuordnungen wie „Notiz gehört zu Patient X“ bleiben Klartext. Sie verraten Häufigkeit und Umfang einer Behandlung, aber keine Inhalte. Das wird bewusst akzeptiert und in der Datenschutzdokumentation beschrieben.
 - **Fragebogenvorlagen.** Sie gelten als allgemein. Sehr spezifische Vorlagen können Hinweise auf Behandlungsschwerpunkte geben.
@@ -94,48 +95,78 @@ Patienten, Termine, Verlaufseinträge und Rechnungen haben eine **Revision**, di
 
 ## 5. Verschlüsselung auf Feldebene
 
+Umgesetzt in Phase 4. Die Praxisleitung schaltet die Verschlüsselung unter „Benutzer & Rollen“ ein oder aus; Standard ist vorerst aus (die Pflicht im SaaS kommt mit den Betriebsprofilen in Phase 6).
+
 ### Speicherformat
 
-Jedes sensible Feld wird mit einem kleinen Kopf gespeichert:
+Verschlüsselt werden alle Spalten der Klasse **sensibel** aus [`db/schema.js`](db/schema.js). Ein verschlüsselter Wert ist ein BLOB ([`crypto/envelope.js`](crypto/envelope.js)):
 
-| Teil | Inhalt |
-|---|---|
-| Formatversion | Version des Formats, damit es später erweitert werden kann |
-| Modus | `none` (Klartext) oder `aead` (AES-256-GCM) |
-| Schlüssel-ID | Welcher Schlüssel in welcher Version verwendet wurde |
-| Nonce | Zufällig, 96 Bit, nur bei `aead` |
-| Nutzdaten | Klartext oder Chiffrat mit Authentifizierungs-Tag |
+| Teil | Länge | Inhalt |
+|---|---|---|
+| Kennung | 4 Byte | `00 50 52 58` („\0PRX“) |
+| Formatversion | 1 Byte | `1` |
+| Modus | 1 Byte | `1` = `aead` (AES-256-GCM mit Datenschlüssel), `2` = `inbox` (X25519 + HKDF-SHA-256 + AES-256-GCM, nur mit dem öffentlichen Schlüssel der Praxis verschlüsselt) |
+| Werttyp | 1 Byte | `0` Text (UTF-8), `1` Bytes |
+| Schlüssel-ID | 4 Byte | Zeile in `practice_keys` |
+| nur `inbox` | 32 Byte | flüchtiger öffentlicher Schlüssel des Absenders |
+| Nonce | 12 Byte | zufällig |
+| Nutzdaten | Rest | Chiffrat, danach 16 Byte Tag (wie WebCrypto) |
 
-Als zusätzliche authentifizierte Daten gehen Praxis-ID, Tabelle, Spalte, Zeilen-ID und Formatversion ein. Ein verschlüsselter Wert lässt sich daher nicht unbemerkt in eine andere Zeile, Spalte oder Praxis kopieren.
-
-Weil der Modus in jedem Feld steht, ist das Schema in beiden Modi identisch. Ein Wechsel zwischen `none` und `aead` ist ein Migrationsjob, der Feld für Feld umschreibt und unterbrochen werden kann. Gemischte Zustände während des Wechsels sind zulässig. Große Anhänge (Fotos, Scans, PDFs) werden in Blöcken verschlüsselt.
+- **Modus `none` hat keinen Kopf.** Ein Wert ohne Kennung ist Klartext. Klartext steht als Text in der Spalte, Bilder und PDFs beginnen nie mit einem Nullbyte gefolgt von „PRX“. Gelesen werden immer beide Formen; deshalb sind gemischte Zustände während eines Wechsels unproblematisch und das Schema ist in beiden Modi gleich.
+- **Zusätzlich authentifiziert** sind der ganze Kopf und der Kontext aus Praxis-ID, Tabelle, Spalte und Zeilenschlüssel (`rowKeys` in `db/schema.js`, bei Bankbuchungen Konto, Fingerabdruck und Vorkommen). Ein Wert, der in eine andere Zeile, Spalte oder Praxis kopiert wird, lässt sich nicht mehr öffnen; das prüft ein Test.
+- **Große Anhänge** (Fotos, PDFs) werden derzeit als Ganzes verschlüsselt. Sie sind auf 7 MB begrenzt; das Format lässt eine blockweise Variante als neuen Modus zu.
 
 ### Schlüsselhierarchie
 
 ```mermaid
 flowchart LR
-    PW["Passwort des Benutzers"] -->|"Ableitung (scrypt oder Argon2id)"| UK["Benutzerschlüssel"]
-    RK["Wiederherstellungsschlüssel"] --> PK
+    PW["Passwort des Benutzers"] -->|"scrypt, eigener Salt"| UK["Benutzerschlüssel"]
+    RK["Wiederherstellungsschlüssel"] -->|"HKDF"| RKK["Schlüssel zum Entpacken"]
     UK -->|"entpackt"| PK["Praxisschlüssel"]
-    PK -->|"entpackt"| DK["Datenschlüssel je Patientenakte"]
-    PK -->|"leitet ab"| BI["Schlüssel für Suchindizes"]
-    DK -->|"verschlüsselt"| F["Sensible Felder und Anhänge"]
+    RKK -->|"entpackt"| PK
+    PK -->|"entpackt"| DK["Datenschlüssel"]
+    PK -->|"entpackt"| IK["Indexschlüssel"]
+    PK -->|"entpackt"| IB["privater Inbox-Schlüssel"]
+    DK -->|"verschlüsselt"| F["Sensible Felder"]
+    IK -->|"HMAC"| FP["Fingerabdrücke von Bankbuchungen"]
 ```
 
-- **Login und Verschlüsselung sind getrennt.** Aus dem Passwort werden zwei unabhängige Werte abgeleitet: einer prüft die Anmeldung, der andere entpackt den Praxisschlüssel. Der gespeicherte Login-Hash hilft daher nicht beim Entschlüsseln.
-- **Datenschlüssel je Akte.** Sie erlauben gezieltes Löschen durch Vernichten des Schlüssels und sind die Grundlage für die spätere Entschlüsselung im Client.
-- **Wiederherstellung ist Pflicht.** Beim Einschalten der Verschlüsselung erzeugt die Anwendung einen Wiederherstellungsschlüssel, den die Praxis offline verwahrt. Ohne ihn sind die Daten bei vergessenen Passwörtern verloren. Ein Passwort-Reset durch einen Administrator ersetzt ihn nicht.
-- **Rotation.** Ein neuer Praxisschlüssel verpackt die Datenschlüssel neu. Nach einem Schlüsselabfluss werden auch die betroffenen Inhalte neu verschlüsselt.
+- **Tabellen:** `key_wraps` enthält je Benutzer eine mit seinem Passwort verpackte Kopie des Praxisschlüssels sowie die Kopie für den Wiederherstellungsschlüssel. `practice_keys` enthält Daten-, Index- und Inbox-Schlüssel, verpackt mit dem Praxisschlüssel. Alles liegt in der Praxisdatenbank, damit eine Sicherung der Praxisdatei mit einem Passwort oder dem Wiederherstellungsschlüssel für sich allein lesbar ist.
+- **Login und Verschlüsselung sind getrennt.** Der Login-Hash in der Registry und der Benutzerschlüssel entstehen mit verschiedenen Salts. Der gespeicherte Login-Hash hilft nicht beim Entschlüsseln.
+- **Ein Datenschlüssel je Praxis** statt je Akte. Die Schlüssel-ID steht in jedem Wert; Schlüssel je Akte (für gezieltes Löschen und die Entschlüsselung im Client) können später ohne Formatänderung dazukommen.
+- **Wiederherstellungsschlüssel:** 256 Bit, angezeigt als 13 Gruppen zu vier Zeichen (Crockford-Base32). Er wird beim Einschalten einmal angezeigt und kann von der Praxisleitung neu erzeugt werden; der alte wird dabei ungültig.
+- **Suchindex:** Bankbuchungen werden über einen Fingerabdruck ihrer festen Angaben erkannt. Im Modus `aead` ist er ein HMAC mit dem Indexschlüssel, damit er nicht als Prüfwert für vermutete Buchungen dient. Weitere Suchen laufen nach dem Entschlüsseln im Arbeitsspeicher.
 
-### Hintergrundaufgaben ohne angemeldeten Benutzer
+### Entsperren und Sperren
 
-SMS-Erinnerungen laufen auch nachts. Ohne aktive Sitzung ist der Praxisschlüssel nicht verfügbar. Beim Anlegen oder Ändern eines Termins erzeugt der Server deshalb einen **Versandauftrag**, der nur Zielnummer, Zeitpunkt und neutralen Text enthält. Diese Daten liegen bewusst im Klartext. Andere Aufgaben, die Akteninhalt brauchen, warten auf die nächste Sitzung.
+- Die **Anmeldung** entsperrt die Praxis: Aus dem Passwort entsteht der Benutzerschlüssel, er entpackt den Praxisschlüssel, dieser die übrigen Schlüssel. Sie liegen dann nur im Arbeitsspeicher ([`crypto/vault.js`](crypto/vault.js)).
+- **Gesperrt** wird, sobald es keine gültige Sitzung der Praxis mehr gibt (Abmelden, Ablauf, Deaktivierung), und bei jedem Neustart. Sitzungen überleben einen Neustart; die Oberfläche fragt dann nach dem Passwort („Praxisdaten entsperren“). Bis dahin antwortet der Server mit 423, außer für Entsperren, das eigene Konto und den Status der Verschlüsselung.
+- **Neue Benutzer** und von der Praxisleitung gesetzte Passwörter bekommen sofort eine Schlüsselkopie. Wer das eigene Passwort ändert, verpackt die Kopie neu; das geht auch bei gesperrter Praxis, weil das bisherige Passwort die alte Kopie öffnet. Deaktivierte Benutzer verlieren ihre Kopie.
+- **Ohne passende Kopie** (z. B. nach `reset-password` auf der Kommandozeile) bekommt ein Benutzer eine neue Kopie, sobald er sich anmeldet, während jemand anderes die Praxis entsperrt hat. Sonst entsperrt er mit seinem Passwort und dem Wiederherstellungsschlüssel. Ein Passwort-Reset durch einen Administrator ersetzt den Wiederherstellungsschlüssel nicht.
+- Wer Zugriff auf den laufenden Server hat, kann einen Benutzer anlegen, sobald die Praxis entsperrt ist. Das entspricht dem in Abschnitt 3 beschriebenen Grenzfall.
+
+### Wechsel des Modus
+
+Einschalten erzeugt alle Schlüssel, schreibt die Fingerabdrücke der Bankbuchungen in derselben Transaktion um und stellt sofort auf `aead`; neue Werte werden ab dann verschlüsselt. Die bestehenden Werte schreibt ein Hintergrundjob in Schritten von 25 Zeilen um, jeder Schritt in einer eigenen Transaktion. Er läuft nur bei entsperrter Praxis und setzt nach einem Neustart beim nächsten Entsperren fort. Ausschalten läuft umgekehrt; am Ende werden alle Schlüssel gelöscht. Der Fortschritt steht unter „Benutzer & Rollen“.
+
+### Hintergrundaufgaben ohne entsperrte Praxis
+
+- **SMS-Erinnerungen** lesen nur noch **Versandaufträge** (`sms_jobs`): Termin-ID und Rufnummer im Klartext, angelegt und aktualisiert beim Speichern von Termin oder Patient, gelöscht nach dem Versuch oder wenn die Einwilligung entfällt. Der Text ist neutral (Datum und Uhrzeit). Die Rufnummer ist deshalb in der Klassifikation als eigene Klasse **Versand** geführt.
+- **Öffentliche Fragebögen** brauchen nur Strukturdaten des Patienten. Kommt eine Antwort bei gesperrter Praxis an, liegt sie mit dem öffentlichen Inbox-Schlüssel verschlüsselt in `inbox` und wird beim nächsten Entsperren in Akte und Verlauf übernommen. Der Server kann sie bis dahin selbst nicht lesen.
+- Google-Kalender, Texterkennung, Rechnungs-PDFs und Mailversand laufen nur in Anfragen eines angemeldeten Benutzers.
+
+### Grenzen des aktuellen Stands
+
+- Klartext bleiben bewusst: IDs, Zeitstempel, Datumsangaben von Terminen und Rechnungen, Beträge, Rechnungsnummern, Status, Zuordnungen, Rufnummern in Versandaufträgen, Namen des Praxispersonals im Zugriffsprotokoll, Fragebogenvorlagen und Tarife.
+- Das TOTP-Geheimnis in der Registry ist noch nicht verschlüsselt. Es braucht einen Schlüssel des Servers, der nicht neben der Datenbank liegt; das kommt mit den Betriebsprofilen in Phase 6.
+- Eine Rotation des Praxisschlüssels gibt es noch nicht. Nach einem Verdacht auf Abfluss ist heute „ausschalten und wieder einschalten“ der Weg.
+- Schemamigrationen laufen beim Öffnen der Datenbank, also ohne Schlüssel. Sie dürfen ab Migration 4 **keine Inhalte sensibler Spalten** mehr lesen oder umformen. Solche Änderungen laufen künftig wie der Moduswechsel als Job nach dem Entsperren.
 
 ## 6. Mehrbenutzerbetrieb
 
 Umgesetzt in Phase 3 (Registry-Migration 2, Praxis-Migration 3).
 
-- **Benutzer liegen in der Registry** (`users`), nicht in der Praxisdatenbank. Die Anmeldung muss den Benutzer finden, bevor eine Praxisdatenbank geöffnet ist, und ab Phase 4 vor dem Entsperren des Praxisschlüssels. Jeder Benutzer gehört genau zu einer Praxis (`tenant`); der Benutzername ist je Praxis eindeutig. Die verpackten Kopien des Praxisschlüssels kommen in Phase 4 trotzdem in die Praxisdatenbank (je Benutzer-ID), damit eine Sicherung der Praxisdatei zusammen mit den Passwörtern oder dem Wiederherstellungsschlüssel für sich allein lesbar bleibt.
+- **Benutzer liegen in der Registry** (`users`), nicht in der Praxisdatenbank. Die Anmeldung muss den Benutzer finden, bevor eine Praxisdatenbank geöffnet ist, und vor dem Entsperren des Praxisschlüssels. Jeder Benutzer gehört genau zu einer Praxis (`tenant`); der Benutzername ist je Praxis eindeutig. Die verpackten Kopien des Praxisschlüssels liegen trotzdem in der Praxisdatenbank (`key_wraps`, je Benutzer-ID), damit eine Sicherung der Praxisdatei zusammen mit den Passwörtern oder dem Wiederherstellungsschlüssel für sich allein lesbar bleibt.
 - **Sitzungen** gehören zu einem Benutzer. Deaktivieren, Passwort setzen und Passwort ändern beenden die übrigen Sitzungen dieses Benutzers.
 - **Rollen** sind fest im Code (`auth/roles.js`):
 
@@ -148,12 +179,12 @@ Umgesetzt in Phase 3 (Registry-Migration 2, Praxis-Migration 3).
   Der Server ordnet jede Route über eine zentrale Tabelle (`permissionFor` in `auth/routes.js`) einer Berechtigung zu. Eine Route ohne Eintrag ist verboten, damit neue Routen nicht versehentlich offen sind. Für die Verwaltung filtert `/api/data` Verlauf und Befunde auf die Termindaten ohne Inhalt. Die Oberfläche blendet nicht erlaubte Bereiche nur aus; maßgeblich ist der Server.
 - **Schutz der Praxisleitung:** Die letzte aktive Praxisleitung kann weder deaktiviert noch herabgestuft werden; niemand kann sich selbst deaktivieren oder die eigene Rolle ändern.
 - **Neue Benutzer** bekommen ein vorläufiges Passwort und müssen es bei der ersten Anmeldung ändern. Bis dahin sperrt der Server alle Routen außer der Passwortänderung.
-- **Zwei-Faktor-Anmeldung (TOTP, RFC 6238)** richtet jeder Benutzer unter „Mein Konto“ ein. Ein Code gilt nur einmal (gespeicherter letzter Zähler). Die Praxisleitung kann die Zwei-Faktor-Anmeldung eines Benutzers zurücksetzen. Eine Pflicht je Praxis kommt mit den Betriebsprofilen in Phase 6 (im SaaS Pflicht, lokal und im Praxisnetz empfohlen). Das TOTP-Geheimnis ist in der Klassifikation als vertraulich markiert und wird in Phase 4 verschlüsselt.
+- **Zwei-Faktor-Anmeldung (TOTP, RFC 6238)** richtet jeder Benutzer unter „Mein Konto“ ein. Ein Code gilt nur einmal (gespeicherter letzter Zähler). Die Praxisleitung kann die Zwei-Faktor-Anmeldung eines Benutzers zurücksetzen. Eine Pflicht je Praxis kommt mit den Betriebsprofilen in Phase 6 (im SaaS Pflicht, lokal und im Praxisnetz empfohlen). Das TOTP-Geheimnis ist in der Klassifikation als sensibel markiert; es wird mit einem Schlüssel des Servers verschlüsselt, sobald die Betriebsprofile (Phase 6) festlegen, wo dieser liegt.
 - **Anmeldeschutz:** Nur fehlgeschlagene Anmeldungen zählen, getrennt je IP-Adresse und je Praxis und Benutzer. Ein unbekannter Benutzer kostet dieselbe Rechenzeit wie ein falsches Passwort.
 - **Zugriffsprotokoll** (`audit_log` in der Praxisdatenbank): Zeit, Benutzer, Rolle, Methode, Route mit `:id` statt IDs, betroffene ID und HTTP-Status, für jeden Aufruf unter `/api` sowie An- und Abmeldung. Keine Inhalte, keine Suchbegriffe. Die Praxisleitung sieht es unter „Benutzer & Rollen“. Aufbewahrungsfrist und Export folgen mit Phase 6.
 - **Notfallzugang** ohne Oberfläche, nur mit Zugriff auf den Server:
-  `PRACTICE_PASSWORD=… npm start -- reset-password <praxis> <benutzer>` setzt ein vorläufiges Passwort, `npm start -- reset-mfa <praxis> <benutzer>` entfernt die Zwei-Faktor-Anmeldung. Ab Phase 4 ersetzt `reset-password` den Zugang zu verschlüsselten Daten nicht; dafür gibt es den Wiederherstellungsschlüssel.
-- **Ab Phase 4:** Ein Benutzer mit entsperrtem Praxisschlüssel verpackt ihn für einen neuen Benutzer. Beim Entzug wird die Schlüsselkopie gelöscht. Was der Benutzer bereits gesehen oder exportiert hat, bleibt bei ihm; bei Verdacht auf Missbrauch wird der Praxisschlüssel rotiert.
+  `PRACTICE_PASSWORD=… npm start -- reset-password <praxis> <benutzer>` setzt ein vorläufiges Passwort, `npm start -- reset-mfa <praxis> <benutzer>` entfernt die Zwei-Faktor-Anmeldung. Bei eingeschalteter Verschlüsselung ersetzt `reset-password` den Zugang zu den Daten nicht (Abschnitt 5, „Entsperren und Sperren“).
+- **Schlüsselkopien:** Ein neuer Benutzer bekommt die Kopie des Praxisschlüssels von der entsperrten Praxis. Beim Deaktivieren wird sie gelöscht. Was der Benutzer bereits gesehen oder exportiert hat, bleibt bei ihm; eine Rotation des Praxisschlüssels ist noch offen (Abschnitt 5).
 
 ## 7. Rechnungsversand
 
@@ -176,9 +207,9 @@ Für Steuerberatung und Aufbewahrung gibt es einen Export im Klartext, der nur m
 - Eine Datenbank mit höherer Version als bekannt wird nicht geöffnet. So kann eine ältere Programmversion nach einem Rollback keine neueren Daten beschädigen.
 - Migration 1 enthält das Ausgangsschema mit `IF NOT EXISTS` und die bisherigen Datenkorrekturen. Bestehende Installationen (Version 0) werden dadurch ohne Datenverlust übernommen.
 
-**Datenmigrationen mit Verschlüsselung.** Schemaänderungen laufen beim Öffnen der Datenbank. Änderungen an Inhalten verschlüsselter Felder, und der Wechsel zwischen `none` und `aead`, brauchen den Praxisschlüssel. Sie laufen daher als **Hintergrundjob nach dem Login** in kleinen Chargen mit gespeichertem Fortschritt je Praxis. Bis zum Abschluss muss der Code alte und neue Darstellung lesen können.
+**Datenmigrationen mit Verschlüsselung.** Schemaänderungen laufen beim Öffnen der Datenbank. Änderungen an Inhalten verschlüsselter Felder, und der Wechsel zwischen `none` und `aead`, brauchen den Praxisschlüssel. Sie laufen daher als **Hintergrundjob nach dem Entsperren** in kleinen Chargen; der Fortschritt ergibt sich aus den Daten selbst (verschlüsselt oder nicht). Bis zum Abschluss liest der Code alte und neue Darstellung.
 
-**Speicherschicht.** Sämtliches SQL liegt im Verzeichnis [`db/`](db): Registry, Datensätze mit Revisionen, Bank, Tarife und Rechnungsnummern, Mail-Ausgang, Fragebögen. Routen und Fachmodule rufen nur diese Funktionen auf. An dieser Stelle setzt in Phase 4 die Feldverschlüsselung an.
+**Speicherschicht.** Sämtliches SQL liegt im Verzeichnis [`db/`](db): Registry, Datensätze mit Revisionen, Bank, Tarife und Rechnungsnummern, Mail-Ausgang, Fragebögen. Routen und Fachmodule rufen nur diese Funktionen auf. Die Stores verschlüsseln und entschlüsseln sensible Spalten über [`db/fields.js`](db/fields.js).
 
 ## 9. Umsetzungsplan
 
@@ -188,21 +219,20 @@ Für Steuerberatung und Aufbewahrung gibt es einen Export im Klartext, der nur m
 | 1 | Versionierte Migrationen, Speicherschicht für Registry und Routen in `server.js`, Tests | erledigt |
 | 2 | `records` in relationale Tabellen aufteilen, Revisionen, SQL der Fachmodule in die Speicherschicht, Klassifikation aller Spalten mit Test | erledigt |
 | 3 | Mehrere Benutzer in der Registry, Rollen mit serverseitiger Prüfung jeder Route, Zugriffsprotokoll, Zwei-Faktor-Anmeldung, Passwortwechsel, Notfallbefehle | erledigt |
-| 4 | Feldverschlüsselung mit `none`/`aead`, Schlüsselhierarchie, Entsperren beim Login, Wiederherstellungsschlüssel, Wechsel des Modus, Suchindizes, Versandaufträge | offen |
+| 4 | Feldverschlüsselung mit `none`/`aead`, Schlüsselhierarchie, Entsperren beim Login, Wiederherstellungsschlüssel, Wechsel des Modus, Suchindex für Bankbuchungen, Versandaufträge, Eingang für öffentliche Fragebögen | erledigt |
 | 5 | Verschlüsselte Rechnungs-PDFs und Download-Link | offen |
 | 6 | Betriebsprofile `local`/`lan`/`saas`, Demo nur ausdrücklich, Bindung an `127.0.0.1` für `local` | offen |
 | später | Entschlüsselung im Client für SaaS (Abschnitt 10), falls SaaS angeboten wird | zurückgestellt |
 
 Phase 3 ist auch ohne Verschlüsselung nutzbar, Phase 4 setzt die Benutzer aus Phase 3 voraus. Jede Phase muss im Modus `none` vollständig funktionieren.
 
-**Vor Phase 4 noch zu erledigen** (beim Aufteilen der Tabellen aufgefallen):
+**Erledigt vor Phase 4:** Google-Token in eigener Tabelle `secrets`, Betrag der Bankbuchungen als Strukturspalte `cents`, Schaltflächen für Verlauf und Befunde bei der Verwaltung ausgeblendet.
 
-- Die Oberfläche blendet für die Verwaltung die Menüpunkte ohne Berechtigung aus, auf der Patientenseite aber noch nicht jede Schaltfläche für Verlauf und Befunde. Der Server lehnt diese Aufrufe ab (403); die Schaltflächen sollen verschwinden.
+**Bewusst offen:**
 
-- Das Google-OAuth-Token liegt in `settings` und muss in eine eigene Tabelle für Geheimnisse umziehen.
-- Der Betrag einer Bankbuchung wird per `json_extract` aus dem sensiblen `body` gefiltert. Er braucht eine eigene Strukturspalte.
 - `session_photos` hängt über `(type, entry)` an Terminen oder Verlaufseinträgen und hat deshalb keinen Fremdschlüssel. Das Löschen erledigt die Speicherschicht ausdrücklich.
 - Die Bank-Zuordnungstabellen verweisen ohne Fremdschlüssel auf Patienten, Rechnungen und Sitzungen. Das ist gewollt: Eine Zuordnung zu einem gelöschten Patienten erscheint als nicht zugeordnet.
+- Offene Punkte der Verschlüsselung stehen in Abschnitt 5 unter „Grenzen des aktuellen Stands“.
 
 ## 10. Späterer Ausbau: Entschlüsselung im Client für SaaS
 

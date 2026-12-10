@@ -2,6 +2,7 @@
 // Jeder Datensatz hat eine Revision, die bei jeder Änderung um eins steigt.
 import {entities,positionFields,fromRow,readFields,writeFields,legacyFields} from './entities.js';
 import {savepoint} from './transaction.js';
+import {openRow,sealValue,isSensitive} from './fields.js';
 
 export class RevisionConflictError extends Error{
   constructor(){
@@ -14,6 +15,11 @@ function entityFor(type){
   const entity=entities[type];
   if(!entity)throw Error('Unbekannter Datensatztyp: '+type);
   return entity;
+}
+
+// Verschlüsselt die sensiblen unter den angegebenen Spalten.
+function sealColumns(db,table,key,columns,values){
+  return values.map((value,index)=>isSensitive(table,columns[index])?sealValue(db,table,columns[index],key,value):value);
 }
 
 function attachInvoiceChildren(db,invoices){
@@ -29,7 +35,7 @@ function attachInvoiceChildren(db,invoices){
   for(const row of db.prepare('SELECT * FROM invoice_positions'+where+' ORDER BY invoice,position').all(...args)){
     const invoice=byId.get(row.invoice);
     if(!invoice)continue;
-    (invoice.positions??=[]).push(readFields(positionFields,row));
+    (invoice.positions??=[]).push(readFields(positionFields,openRow(db,'invoice_positions',row)));
   }
   return invoices;
 }
@@ -41,20 +47,32 @@ function writeInvoiceChildren(db,invoice){
   (invoice.sessionIds||[]).forEach((id,index)=>session.run(invoice.id,index,String(id)));
   const position=db.prepare(`INSERT INTO invoice_positions (invoice,position,${positionFields.map(([,column])=>column).join(',')})
     VALUES (?,?,${positionFields.map(()=>'?').join(',')})`);
-  (invoice.positions||[]).forEach((unit,index)=>position.run(invoice.id,index,...writeFields(positionFields,unit)));
+  (invoice.positions||[]).forEach((unit,index)=>position.run(invoice.id,index,
+    ...sealColumns(db,'invoice_positions',[invoice.id,index],positionFields.map(([,column])=>column),writeFields(positionFields,unit))));
+}
+
+// Versandauftrag für die SMS-Erinnerung eines Termins anlegen oder entfernen.
+// Er enthält die Rufnummer im Klartext, damit der Versand ohne entsperrte
+// Praxis läuft. Nach einem Versandversuch (shipments) entsteht keiner mehr.
+const validPhone=/^\+[1-9]\d{6,14}$/;
+function syncSmsJob(db,appointment,patient){
+  const wanted=appointment.sms&&!appointment.cancelled&&patient?.sms&&validPhone.test(patient.phone||'')&&
+    !db.prepare('SELECT 1 FROM shipments WHERE appointment=?').get(appointment.id);
+  if(wanted)db.prepare('INSERT INTO sms_jobs VALUES (?,?) ON CONFLICT(appointment) DO UPDATE SET phone=excluded.phone').run(appointment.id,patient.phone);
+  else db.prepare('DELETE FROM sms_jobs WHERE appointment=?').run(appointment.id);
 }
 
 export const records={
   all(db,type){
     const entity=entityFor(type);
-    const rows=db.prepare(`SELECT * FROM ${entity.table} ORDER BY id`).all().map(row=>fromRow(entity,row));
+    const rows=db.prepare(`SELECT * FROM ${entity.table} ORDER BY id`).all().map(row=>fromRow(entity,openRow(db,entity.table,row)));
     return type==='invoices'?attachInvoiceChildren(db,rows):rows;
   },
   get(db,type,id){
     const entity=entityFor(type);
     const row=db.prepare(`SELECT * FROM ${entity.table} WHERE id=?`).get(id);
     if(!row)return null;
-    const object=fromRow(entity,row);
+    const object=fromRow(entity,openRow(db,entity.table,row));
     return type==='invoices'?attachInvoiceChildren(db,[object])[0]:object;
   },
   exists(db,type,id){
@@ -66,7 +84,7 @@ export const records={
   save(db,type,data,{expectedRevision}={}){
     const entity=entityFor(type);
     const columns=entity.fields.map(([,column])=>column);
-    const values=[...writeFields(entity.fields,data),legacyFields(entity,data)];
+    const values=sealColumns(db,entity.table,[data.id],[...columns,'legacy'],[...writeFields(entity.fields,data),legacyFields(entity,data)]);
     return savepoint(db,()=>{
       const current=db.prepare(`SELECT revision FROM ${entity.table} WHERE id=?`).get(data.id);
       if(expectedRevision!==undefined&&current?.revision!==expectedRevision)throw new RevisionConflictError();
@@ -80,6 +98,12 @@ export const records={
         data.revision=1;
       }
       if(type==='invoices')writeInvoiceChildren(db,data);
+      if(type==='appointments')syncSmsJob(db,data,records.get(db,'patients',data.patient));
+      if(type==='patients'){
+        for(const appointment of db.prepare('SELECT id,sms,cancelled FROM appointments WHERE patient=?').all(data.id)){
+          syncSmsJob(db,{id:appointment.id,sms:appointment.sms===1,cancelled:appointment.cancelled===1},data);
+        }
+      }
       return data;
     });
   },

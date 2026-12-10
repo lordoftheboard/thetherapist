@@ -1,4 +1,5 @@
 import React,{useEffect,useState} from 'react';
+import {EncryptionPanel} from './encryption.jsx';
 
 const dateTime=new Intl.DateTimeFormat('de-AT',{dateStyle:'short',timeStyle:'medium'});
 
@@ -184,6 +185,7 @@ export function UsersPage({api,Dialog,account,notify}){
         </tr>)}</tbody></table></div>
       <div className="roleList">{state.roles.map(role=><p key={role.id}><b>{role.label}:</b> {role.permissions.join(', ')}</p>)}</div>
     </section>}
+    <EncryptionPanel api={api} Dialog={Dialog} account={account} notify={notify}/>
     <AuditLog api={api}/>
     {modal?.edit&&<UserDialog Dialog={Dialog} api={api} user={modal.edit} roles={state.roles} self={modal.edit.id===account.id} onClose={()=>setModal(null)} onSaved={saved}/>}
     {modal?.reset&&<ResetDialog Dialog={Dialog} api={api} user={modal.reset} onClose={()=>setModal(null)} onSaved={saved}/>}

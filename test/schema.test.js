@@ -5,7 +5,7 @@ import {openRegistry} from '../db/registry.js';
 import {tenantColumns, registryColumns} from '../db/schema.js';
 import {tempDir, cleanup} from './helpers.js';
 
-const classes = new Set(['structure', 'general', 'sensitive']);
+const classes = new Set(['structure', 'general', 'sensitive', 'dispatch']);
 
 function actualColumns(db){
   const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(row => row.name);
@@ -34,4 +34,12 @@ test('Jede Spalte der Praxisdatenbank ist eingestuft', () => {
 test('Jede Spalte der Registry ist eingestuft', () => {
   const dir = tempDir();
   try { assertClassified(openRegistry(dir).db, registryColumns); } finally { cleanup(dir); }
+});
+
+test('Jede Tabelle mit sensiblen Spalten hat einen Zeilenschlüssel', async () => {
+  const {rowKeys} = await import('../db/schema.js');
+  for (const [table, columns] of Object.entries(tenantColumns)) {
+    if (Object.values(columns).includes('sensitive')) assert.ok(rowKeys[table], `rowKeys fehlt für ${table}.`);
+  }
+  for (const [table, keys] of Object.entries(rowKeys)) for (const key of keys) assert.ok(tenantColumns[table][key], `${table}.${key} gibt es nicht.`);
 });

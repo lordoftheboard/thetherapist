@@ -3,12 +3,14 @@
 //   structure – IDs, Fremdschlüssel, Zeitstempel, Status, Revisionen, Beträge.
 //               Bleibt Klartext, weil Datenbank und Server damit arbeiten.
 //   general   – Einstellungen und Vorlagen ohne Patientenbezug. Klartext.
-//   sensitive – Patientenbezogene Inhalte. Werden in Phase 4 verschlüsselt.
+//   sensitive – Patientenbezogene Inhalte. Im Modus aead verschlüsselt.
+//   dispatch  – Patientendaten, die bewusst Klartext bleiben, weil
+//               Hintergrundaufgaben sie ohne entsperrte Praxis brauchen.
 //
 // test/schema.test.js prüft, dass jede Spalte jeder Tabelle hier eingestuft ist.
 // Eine neue Spalte ohne Einstufung lässt den Test fehlschlagen.
 
-const S='structure', G='general', X='sensitive';
+const S='structure', G='general', X='sensitive', D='dispatch';
 
 export const tenantColumns={
   patients:{id:S,revision:S,name:X,email:X,phone:X,birth:X,sms:S,iban:X,street:X,postcode:X,city:X,country:X,
@@ -26,9 +28,17 @@ export const tenantColumns={
   session_photos:{id:S,type:S,entry:S,mime:S,bytes:X},
   anamnesis_scans:{photo:S,status:S,text:X},
   shipments:{appointment:S,status:S},
-  // Achtung: Unter dem Schlüssel 'google' liegt ein OAuth-Token. Es zieht in
-  // Phase 4 in eine eigene, verschlüsselte Tabelle um.
   settings:{key:S,value:G},
+  // Geheimnisse wie das Google-OAuth-Token.
+  secrets:{name:S,value:X},
+  // Versandaufträge für SMS-Erinnerungen. Die Rufnummer ist bewusst Klartext,
+  // damit der Versand ohne entsperrten Praxisschlüssel läuft (ARCHITEKTUR.md, Abschnitt 5).
+  sms_jobs:{appointment:S,phone:D},
+
+  // Schlüsselverwaltung. Alle Schlüssel liegen hier nur verpackt.
+  key_wraps:{holder:S,kind:S,salt:S,params:S,wrapped:S,created:S},
+  practice_keys:{id:S,purpose:S,public:S,wrapped:S,created:S},
+  inbox:{id:S,kind:S,created:S,body:X},
 
   questionnaire_templates:{id:S,body:G},
   questionnaire_images:{id:S,mime:S,bytes:G},
@@ -37,9 +47,8 @@ export const tenantColumns={
   questionnaire_attachments:{photo:S,label:G},
 
   bank_accounts:{id:S,label:G,bank:G,iban:G},
-  // Der Betrag steckt heute im verschlüsselten body und wird per json_extract
-  // gefiltert. Vor Phase 4 als eigene Strukturspalte herausziehen.
-  bank_bookings:{account:S,fingerprint:S,occurrence:S,date:S,body:X},
+  // fingerprint ist im Modus aead ein HMAC mit dem Indexschlüssel.
+  bank_bookings:{account:S,fingerprint:S,occurrence:S,date:S,body:X,cents:S},
   bank_patient_assignments:{account:S,fingerprint:S,occurrence:S,patient:S},
   bank_receipt_assignments:{account:S,fingerprint:S,occurrence:S,invoice:S},
   bank_session_assignments:{account:S,fingerprint:S,occurrence:S,session:S},
@@ -54,10 +63,21 @@ export const tenantColumns={
   mail_delivery:{id:S,sender:G,mode:S,state:S}
 };
 
+// Zeilenschlüssel der Tabellen mit sensiblen Spalten. Er geht als Kontext in
+// die Verschlüsselung ein, damit Werte nicht zwischen Zeilen kopierbar sind.
+export const rowKeys={
+  patients:['id'],appointments:['id'],findings:['id'],invoices:['id'],
+  invoice_positions:['invoice','position'],invoice_documents:['id'],
+  photos:['patient'],session_photos:['id'],anamnesis_scans:['photo'],
+  secrets:['name'],inbox:['id'],questionnaire_responses:['id'],
+  bank_bookings:['account','fingerprint','occurrence'],sent_mail:['id']
+};
+
 export const registryColumns={
   accounts:{id:S,slug:S,name:G,demo:S},
-  // Das TOTP-Geheimnis ist ein Anmeldegeheimnis und wird in Phase 4 mit
-  // einem Schlüssel des Servers verschlüsselt.
+  // Das TOTP-Geheimnis ist ein Anmeldegeheimnis. Es wird mit einem Schlüssel
+  // des Servers verschlüsselt, sobald die Betriebsprofile (Phase 6) festlegen,
+  // wo dieser liegt. Bis dahin Klartext.
   users:{id:S,tenant:S,username:S,display_name:G,role:S,salt:S,hash:S,must_change_password:S,
     totp_secret:X,totp_pending:X,totp_last:S,active:S,created:S},
   sessions:{token:S,user:S,expires:S},
