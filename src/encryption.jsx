@@ -39,6 +39,7 @@ export function RecoveryKey({value,onDone}){
   const [stored,setStored]=useState(false);
   return <div className="recoveryKey">
     <p><b>Wiederherstellungsschlüssel.</b> Er wird nur jetzt angezeigt. Drucke ihn aus oder schreibe ihn ab und verwahre ihn getrennt vom Computer, etwa im Praxistresor. Ohne ihn sind die Daten verloren, wenn alle Passwörter vergessen werden.</p>
+    <p>Im Alltag brauchst du ihn nicht, die Anmeldung mit Passwort genügt. Du gibst ihn nur ein, wenn kein Passwort mehr funktioniert, etwa nachdem ein Passwort zurückgesetzt wurde.</p>
     <code>{value}</code>
     <div className="formActions">
       <button type="button" className="outline" onClick={()=>navigator.clipboard?.writeText(value)}>Kopieren</button>
@@ -48,7 +49,7 @@ export function RecoveryKey({value,onDone}){
         win.document.title='Wiederherstellungsschlüssel';
         const pre=win.document.createElement('pre');
         pre.style.font='20px monospace';
-        pre.textContent='Praxisraum – Wiederherstellungsschlüssel\n\n'+value+'\n\nErstellt am '+new Date().toLocaleString('de-AT');
+        pre.textContent='Praxisraum – Wiederherstellungsschlüssel\n\n'+value+'\n\nNur nötig, wenn kein Passwort mehr funktioniert,\netwa nachdem ein Passwort zurückgesetzt wurde.\nGetrennt vom Computer aufbewahren.\n\nErstellt am '+new Date().toLocaleString('de-AT');
         win.document.body.append(pre);
         win.print();
       }}>Drucken</button>
