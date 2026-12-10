@@ -9,9 +9,12 @@ import {homedir} from 'node:os';
 export class ProfileError extends Error {}
 
 export const profiles={
-  local:{label:'Einzelplatz',singlePractice:true,setup:'open',encryptionRequired:false,mfaRequired:false,demoAllowed:true},
-  lan:{label:'Praxisnetz',singlePractice:true,setup:'code',encryptionRequired:false,mfaRequired:false,demoAllowed:false},
-  saas:{label:'SaaS',singlePractice:false,setup:'cli',encryptionRequired:true,mfaRequired:true,demoAllowed:true}
+  // downloadLinks: Rechnungen per Link nur im SaaS, das ohnehin öffentlich
+  // erreichbar betrieben wird. Lokal und im Praxisnetz geht die Rechnung
+  // immer als kennwortgeschütztes PDF im Anhang hinaus.
+  local:{label:'Einzelplatz',singlePractice:true,setup:'open',encryptionRequired:false,mfaRequired:false,demoAllowed:true,downloadLinks:false},
+  lan:{label:'Praxisnetz',singlePractice:true,setup:'code',encryptionRequired:false,mfaRequired:false,demoAllowed:false,downloadLinks:false},
+  saas:{label:'SaaS',singlePractice:false,setup:'cli',encryptionRequired:true,mfaRequired:true,demoAllowed:true,downloadLinks:true}
 };
 
 const loopback=address=>/^(127\.\d+\.\d+\.\d+|::1|localhost)$/.test(address);

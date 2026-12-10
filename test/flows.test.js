@@ -184,15 +184,15 @@ async function mailablePatient(api){
   return billed;
 }
 
-test('Geschützte Rechnung als Anhang und als Download-Link', async () => {
+test('Lokal und im Praxisnetz: immer geschütztes PDF im Anhang, keine Links', async () => {
   const api = await demo();
   const {patient, draft} = await mailablePatient(api);
   const info = (await api.get('/api/invoices/' + draft.id + '/email')).data;
-  assert.equal(info.linkAvailable, true);
-  assert.equal(info.hasPassword, false);
+  assert.deepEqual([info.linksAllowed, info.linkAvailable, info.protectRequired, info.hasPassword], [false, false, true, false]);
   assert.equal(info.linkBase, undefined);
 
-  const attachment = {id: randomUUID(), recipient: 'erika@example.org', subject: 'Ihre Rechnung', body: 'Guten Tag', mode: info.mode, protect: true};
+  // Auch ohne ausdrücklichen Wunsch wird das PDF geschützt.
+  const attachment = {id: randomUUID(), recipient: 'erika@example.org', subject: 'Ihre Rechnung', body: 'Guten Tag', mode: info.mode, protect: false};
   const sent = await api.post('/api/invoices/' + draft.id + '/email', attachment);
   assert.equal(sent.status, 200, JSON.stringify(sent.data));
   assert.match(sent.data.password, /^[a-km-z2-9]{4}(?:-[a-km-z2-9]{4}){3}$/);
@@ -204,45 +204,66 @@ test('Geschützte Rechnung als Anhang und als Download-Link', async () => {
   assert.match(await pdfText((await api.get('/api/mail/sent/' + attachment.id + '/pdf')).data), /Rechnung/);
   assert.deepEqual((await api.get('/api/patients/' + patient.id + '/pdf-password')).data, {password});
 
-  const link = {...attachment, id: randomUUID(), delivery: 'link'};
-  const linked = await api.post('/api/invoices/' + draft.id + '/email', link);
-  assert.equal(linked.status, 200, JSON.stringify(linked.data));
-  assert.equal(linked.data.password, password);
-  assert.equal(linked.data.passwordCreated, false);
-  assert.equal(linked.data.delivery, 'link');
-  const url = new URL(linked.data.downloadUrl);
-  assert.equal(url.pathname, '/rechnung');
-  const token = url.hash.slice(1);
-  assert.match(token, /^[A-Za-z0-9_-]{43}$/);
-  // Der Token landet nicht im Archiv.
-  assert.ok(!(await api.get('/api/mail/sent/' + link.id)).data.body.includes(token));
-
-  const anonymous = client(server.base);
-  const code = {'X-Download-Code': token};
-  const meta = await anonymous.get('/api/public-download', code);
-  assert.equal(meta.status, 200, JSON.stringify(meta.data));
-  assert.equal(meta.data.remaining, 5);
-  assert.equal(meta.data.protected, true);
-  assert.equal(meta.data.invoice, undefined);
-  const file = await anonymous.post('/api/public-download', {}, code);
-  assert.equal(file.status, 200);
-  assert.equal(file.headers.get('content-type'), 'application/pdf');
-  const bytes = Buffer.from(file.data);
-  assert.match(bytes.toString('latin1'), /\/Filter \/Standard[^]*?\/R 6/);
-  await assert.rejects(pdfText(bytes, 'falsch'), {name: 'PasswordException'});
-  assert.match(await pdfText(bytes, password), /Rechnung/);
-  for (let i = 0; i < 4; i++) assert.equal((await anonymous.post('/api/public-download', {}, code)).status, 200);
-  assert.equal((await anonymous.post('/api/public-download', {}, code)).status, 410);
-  assert.equal((await anonymous.get('/api/public-download', code)).status, 410);
-  const wrong = {'X-Download-Code': token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A')};
-  assert.equal((await anonymous.post('/api/public-download', {}, wrong)).status, 410);
-  assert.equal((await anonymous.post('/api/public-download')).status, 410);
+  const link = await api.post('/api/invoices/' + draft.id + '/email', {...attachment, id: randomUUID(), delivery: 'link'});
+  assert.equal(link.status, 409);
+  assert.match(link.data.error, /nur im SaaS/);
+  assert.equal((await client(server.base).post('/api/public-download')).status, 401, 'Route gibt es nicht ohne Anmeldung');
 
   const renewed = await api.post('/api/patients/' + patient.id + '/pdf-password', {renew: true});
   assert.equal(renewed.data.created, true);
   assert.notEqual(renewed.data.password, password);
-  const outbox = (await api.get('/api/mail/sent')).data;
-  assert.deepEqual(outbox.map(message => [message.delivery, message.protected]).sort(), [['attachment', 1], ['link', 1]]);
+});
+
+test('SaaS: Rechnung per Download-Link', async () => {
+  const saas = await startServer({env: {PRAXIS_PROFILE: 'saas', PUBLIC_URL: 'https://app.example', ...(encrypted ? {DEMO_ENCRYPTED: '1'} : {})}});
+  try {
+    const api = client(saas.base);
+    assert.equal((await api.post('/api/demo')).status, 200);
+    const {draft} = await mailablePatient(api);
+    const info = (await api.get('/api/invoices/' + draft.id + '/email')).data;
+    assert.deepEqual([info.linksAllowed, info.linkAvailable, info.protectRequired], [true, true, false]);
+
+    // Im SaaS bleibt der Kennwortschutz wählbar.
+    const plain = await api.post('/api/invoices/' + draft.id + '/email', {id: randomUUID(), recipient: 'erika@example.org', subject: 'Rechnung', body: 'Guten Tag', mode: info.mode});
+    assert.equal(plain.data.protected, 0);
+    assert.equal(plain.data.password, undefined);
+
+    const link = {id: randomUUID(), recipient: 'erika@example.org', subject: 'Ihre Rechnung', body: 'Guten Tag', mode: info.mode, protect: true, delivery: 'link'};
+    const linked = await api.post('/api/invoices/' + draft.id + '/email', link);
+    assert.equal(linked.status, 200, JSON.stringify(linked.data));
+    assert.equal(linked.data.passwordCreated, true);
+    assert.equal(linked.data.delivery, 'link');
+    const password = linked.data.password;
+    const url = new URL(linked.data.downloadUrl);
+    assert.equal(url.origin + url.pathname, 'https://app.example/rechnung');
+    const token = url.hash.slice(1);
+    assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+    // Der Token landet nicht im Archiv.
+    assert.ok(!(await api.get('/api/mail/sent/' + link.id)).data.body.includes(token));
+
+    const anonymous = client(saas.base);
+    const code = {'X-Download-Code': token};
+    const meta = await anonymous.get('/api/public-download', code);
+    assert.equal(meta.status, 200, JSON.stringify(meta.data));
+    assert.equal(meta.data.remaining, 5);
+    assert.equal(meta.data.protected, true);
+    assert.equal(meta.data.invoice, undefined);
+    const file = await anonymous.post('/api/public-download', {}, code);
+    assert.equal(file.status, 200);
+    assert.equal(file.headers.get('content-type'), 'application/pdf');
+    const bytes = Buffer.from(file.data);
+    assert.match(bytes.toString('latin1'), /\/Filter \/Standard[^]*?\/R 6/);
+    await assert.rejects(pdfText(bytes, 'falsch'), {name: 'PasswordException'});
+    assert.match(await pdfText(bytes, password), /Rechnung/);
+    for (let i = 0; i < 4; i++) assert.equal((await anonymous.post('/api/public-download', {}, code)).status, 200);
+    assert.equal((await anonymous.post('/api/public-download', {}, code)).status, 410);
+    assert.equal((await anonymous.get('/api/public-download', code)).status, 410);
+    const wrong = {'X-Download-Code': token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A')};
+    assert.equal((await anonymous.post('/api/public-download', {}, wrong)).status, 410);
+    assert.equal((await anonymous.post('/api/public-download')).status, 410);
+    const outbox = (await api.get('/api/mail/sent')).data;
+    assert.deepEqual(outbox.map(message => [message.delivery, message.protected]).sort(), [['attachment', 0], ['link', 1]]);
+  } finally { await saas.stop(); cleanup(saas.dataDir); }
 });
 
 test('Rechnungsliste als CSV exportieren', async () => {

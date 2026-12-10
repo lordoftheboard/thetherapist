@@ -54,7 +54,7 @@ export function MailComposer({api,Dialog,invoice,onClose,onSent}){
     api(endpoint).then(value=>{
       if(!active)return;
       setInfo(value);
-      const options={delivery:'attachment',protect:value.hasPassword};
+      const options={delivery:'attachment',protect:value.protectRequired||value.hasPassword};
       setForm({recipient:value.recipient,subject:title,...options,body:mailBody({invoice,name:value.name,hasPassword:value.hasPassword,...options})});
     }).catch(cause=>{if(active)setError(cause.message);});
     return ()=>{active=false;};
@@ -99,11 +99,13 @@ export function MailComposer({api,Dialog,invoice,onClose,onSent}){
         <label>Empfängeradresse<input type="email" autoComplete="email" maxLength={254} required disabled={working} value={form.recipient} onChange={event=>change('recipient',event.target.value)}/></label>
         {!recipientAllowed&&<p>Für diese Adresse ist keine Einwilligung in der Patientenakte hinterlegt.</p>}
         <fieldset className="mailDelivery" disabled={working}>
-          <legend>Versandart</legend>
-          <label><input type="radio" name="delivery" checked={form.delivery==='attachment'} onChange={()=>change('delivery','attachment')}/> <Paperclip size={15}/> PDF als Anhang</label>
-          <label><input type="radio" name="delivery" checked={form.delivery==='link'} disabled={!info.linkAvailable} onChange={()=>change('delivery','link')}/> <Link2 size={15}/> Download-Link ({info.downloadHours} Stunden, höchstens {info.maxDownloads} Abrufe)</label>
-          {!info.linkAvailable&&<p>Für Download-Links muss die öffentliche Adresse der Praxis (PUBLIC_URL) eingerichtet sein.</p>}
-          <label><input type="checkbox" checked={form.protect} onChange={event=>change('protect',event.target.checked)}/> <Lock size={15}/> PDF mit Kennwort schützen</label>
+          <legend>{info.linksAllowed?'Versandart':'Versand'}</legend>
+          {info.linksAllowed?<>
+            <label><input type="radio" name="delivery" checked={form.delivery==='attachment'} onChange={()=>change('delivery','attachment')}/> <Paperclip size={15}/> PDF als Anhang</label>
+            <label><input type="radio" name="delivery" checked={form.delivery==='link'} disabled={!info.linkAvailable} onChange={()=>change('delivery','link')}/> <Link2 size={15}/> Download-Link ({info.downloadHours} Stunden, höchstens {info.maxDownloads} Abrufe)</label>
+            {!info.linkAvailable&&<p>Für Download-Links muss die öffentliche Adresse der Praxis (PUBLIC_URL) eingerichtet sein.</p>}
+          </>:<p className="mailDeliveryNote"><Paperclip size={15}/> Die Rechnung wird als PDF angehängt und ist immer mit einem Kennwort geschützt.</p>}
+          {!info.protectRequired&&<label><input type="checkbox" checked={form.protect} onChange={event=>change('protect',event.target.checked)}/> <Lock size={15}/> PDF mit Kennwort schützen</label>}
           {form.protect&&<p>{info.hasPassword?'Es wird das bestehende Kennwort aus der Patientenakte verwendet.':'Beim Versand wird ein Kennwort erzeugt. Du gibst es auf einem anderen Weg als per E-Mail weiter.'}</p>}
         </fieldset>
         <label>Betreff<input maxLength={200} required disabled={working} value={form.subject} onChange={event=>change('subject',event.target.value)}/></label>

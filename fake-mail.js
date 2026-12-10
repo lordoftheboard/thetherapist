@@ -45,7 +45,9 @@ function smtpAccounts(raw){
   return accounts;
 }
 
-export function registerFakeMail(app,{get,setting,registry,publicUrl}){
+// linksAllowed: Download-Links erlaubt (nur Profil saas). Sonst ist der
+// Kennwortschutz Pflicht, weil der Anhang der einzige Versandweg ist.
+export function registerFakeMail(app,{get,setting,registry,publicUrl,linksAllowed=false}){
   const accounts=smtpAccounts(process.env.SMTP_ACCOUNTS);
   function context(req,invoice){
     const settings=invoicePresentation(req.db,req.account,setting);
@@ -58,9 +60,9 @@ export function registerFakeMail(app,{get,setting,registry,publicUrl}){
       !validEmail(sender)?'Bitte hinterlege zuerst die E-Mail-Adresse der Praxis in den Rechnungseinstellungen.':
       smtp&&!sameEmail(sender,smtp.sender)?'Die hinterlegte Praxisadresse stimmt nicht mit dem freigegebenen SMTP-Absender überein.':'';
     // Links brauchen eine öffentliche Adresse; im Testversand genügt die aktuelle.
-    const linkBase=publicUrl||(mode==='test'?req.protocol+'://'+req.get('host'):null);
+    const linkBase=linksAllowed?publicUrl||(mode==='test'?req.protocol+'://'+req.get('host'):null):null;
     return {sender,name:settings.name,mode,reason,recipients,recipient:patient?.email||'',transport:smtp?.transport,linkBase,
-      linkAvailable:Boolean(linkBase),hasPassword:Boolean(patient&&patientSecrets.pdfPassword(req.db,patient.id)),
+      linksAllowed,linkAvailable:Boolean(linkBase),protectRequired:!linksAllowed,hasPassword:Boolean(patient&&patientSecrets.pdfPassword(req.db,patient.id)),
       downloadHours:downloadLifetime/3600000,maxDownloads};
   }
   app.get('/api/invoices/:id/email',(req,res)=>{
@@ -71,7 +73,7 @@ export function registerFakeMail(app,{get,setting,registry,publicUrl}){
   });
   app.post('/api/invoices/:id/email',async(req,res)=>{
     const {id,recipient,subject,body,mode}=req.body||{};
-    const delivery=req.body?.delivery??'attachment', protect=req.body?.protect===true;
+    const delivery=req.body?.delivery??'attachment', protect=req.body?.protect===true||!linksAllowed;
     if(!['attachment','link'].includes(delivery))return res.status(400).json({error:'Unbekannte Versandart.'});
     const to=cleanEmail(recipient);
     const title=typeof subject==='string'&&subject.trim();
@@ -103,6 +105,9 @@ export function registerFakeMail(app,{get,setting,registry,publicUrl}){
       }
       if(mode!==sending.mode){
         res.status(409).json({error:'Der Versandmodus hat sich geändert. Öffne den Versanddialog erneut.'});return false;
+      }
+      if(delivery==='link'&&!linksAllowed){
+        res.status(409).json({error:'Download-Links gibt es nur im SaaS-Betrieb. Die Rechnung wird als geschütztes PDF angehängt.'});return false;
       }
       if(delivery==='link'&&!sending.linkBase){
         res.status(409).json({error:'Für Download-Links muss die öffentliche Adresse (PUBLIC_URL) eingerichtet sein.'});return false;

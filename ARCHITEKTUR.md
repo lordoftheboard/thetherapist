@@ -60,6 +60,7 @@ Eine Installation mit einer Praxis ist im Code kein Sonderfall: Sie ist eine Reg
 | Einrichtung | Assistent im Browser | Assistent mit einmaligem Code aus der Serverkonsole, oder Kommandozeile | nur Kommandozeile |
 | Verschlüsselung | wählbar, im Assistenten vorgewählt | wie `local` | Pflicht: `create` schaltet sie ein, Ausschalten wird abgelehnt, der Server startet nicht mit unverschlüsselten Praxen (`enable-encryption` stellt bestehende um) |
 | Zwei-Faktor-Anmeldung | wählbar je Praxis | wählbar je Praxis | Pflicht |
+| Rechnungsversand | geschütztes PDF im Anhang (Pflicht) | wie `local` | Anhang oder Download-Link, Kennwortschutz wählbar |
 | Demo | nur mit `DEMO=1` | nicht erlaubt | nur mit `DEMO=1` |
 | Serverschlüssel | `~/.config/praxisraum/server.key`, beim ersten Start erzeugt | wie `local` | `SERVER_KEY_FILE` Pflicht, vom Betreiber bereitgestellt |
 
@@ -205,7 +206,10 @@ Umgesetzt in Phase 3 (Registry-Migration 2, Praxis-Migration 3).
 
 ## 7. Rechnungsversand
 
-**Umgesetzt (Phase 5).** Der Versanddialog bietet zwei Zustellarten und optional einen Kennwortschutz. Die Kombinationen sind frei wählbar.
+**Umgesetzt (Phase 5).** Was der Versanddialog anbietet, hängt vom Betriebsprofil ab:
+
+- **`local` und `lan`:** immer als **kennwortgeschütztes PDF im Anhang**. Download-Links gibt es nicht, und die öffentlichen Download-Routen werden gar nicht registriert. Ein Server im Praxisnetz oder auf einem Notebook soll aus dem Internet nicht erreichbar sein müssen. Ohne Link ist der Anhang der einzige Weg, deshalb ist der Kennwortschutz hier Pflicht.
+- **`saas`:** Anhang oder Download-Link, jeweils mit oder ohne Kennwortschutz.
 
 **PDF-Verschlüsselung.** Geschützte PDFs verwenden **AES-256 nach Revision 6** (ISO 32000-2), siehe [`crypto/pdf.js`](crypto/pdf.js). PDFKit kann nur Revision 5. Dort prüft ein einziger SHA-256-Durchlauf das Kennwort, und es lässt sich sehr schnell durchprobieren. Die Objekte selbst werden in Revision 5 und 6 gleich verschlüsselt: AESV3 mit einem zufälligen Dateischlüssel. Deshalb lässt die Anwendung PDFKit den Inhalt verschlüsseln und ersetzt vor dem Schreiben nur die Kennworteinträge `U`, `UE`, `O` und `OE`. Die neuen Werte berechnet sie mit dem Hash-Algorithmus 2.B (64 und mehr Runden mit AES und SHA-256/384/512) und setzt `R 6`. Ein externes Werkzeug wie `qpdf` ist nicht nötig. Geprüft wird mit pdf.js in den Tests und unabhängig davon mit pypdf. Erlaubt sind Drucken, Kopieren und Barrierefreiheit, nicht aber Ändern. Das Besitzerkennwort ist zufällig und wird nicht gespeichert.
 
@@ -219,7 +223,7 @@ Umgesetzt in Phase 3 (Registry-Migration 2, Praxis-Migration 3).
 - Der Link gilt 24 Stunden und für höchstens 5 Abrufe. Gezählt wird atomar beim Abruf (`UPDATE … RETURNING`). Die Info-Anfrage (GET) verbraucht keinen Abruf, sodass Vorschaudienste von Mailprogrammen das Kontingent nicht aufbrauchen.
 - Ein Hintergrundjob löscht abgelaufene Dateien und Tokens alle 10 Minuten. Scheitert der SMTP-Versand, wird der Link sofort ungültig.
 - Jeder Abruf steht ohne Benutzer im Zugriffsprotokoll.
-- Ohne `PUBLIC_URL` gibt es Download-Links nur im lokalen Testversand.
+- Download-Links gibt es nur im Profil `saas`, das immer eine `PUBLIC_URL` hat.
 
 **Archiv.** Der Mail-Ausgang speichert die **ungeschützte** Fassung, weil sie ohnehin in der Praxisdatenbank liegt und dort der Feldverschlüsselung unterliegt. Er vermerkt außerdem Zustellart und Schutz. Den Link-Token enthält das Archiv nicht.
 

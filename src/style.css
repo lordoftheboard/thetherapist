@@ -590,3 +590,4 @@ main section.panel + section.panel:not(.settingsGrid > *) { margin-top: 16px; }
 .login label.checkbox, .securityBody label.checkbox { display: flex; flex-direction: row; align-items: center; gap: 8px; }
 .login label.checkbox input, .securityBody label.checkbox input { width: auto; margin: 0; }
 .securityBody { font-size: 13px; }
+.mailDelivery p.mailDeliveryNote { margin: 0; display: flex; align-items: center; gap: 8px; opacity: 1; font-size: 13px; }

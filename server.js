@@ -373,7 +373,8 @@ app.post('/api/unlock',(req,res)=>{
   res.json({ok:true});
 });
 registerPublicQuestionnaires(app,registry,database);
-registerPublicDownloads(app,{registry,database,setting});
+// Download-Links für Rechnungen gibt es nur im SaaS (Abschnitt 7).
+if(profile.downloadLinks)registerPublicDownloads(app,{registry,database,setting});
 app.use('/api',(req,res,next)=>{
   if(!req.account) return res.status(401).json({error:'Bitte melde dich an.'});
   req.db=database(req.account.id);
@@ -410,7 +411,7 @@ registerBanking(app,records);
 registerTariffs(app,get,berlin);
 registerBillingSchedule(app,{records,setting,set,today:berlin,timestamp:berlinTimestamp});
 registerInvoicePdf(app,{get,setting,set});
-registerFakeMail(app,{get,setting,registry,publicUrl});
+registerFakeMail(app,{get,setting,registry,publicUrl,linksAllowed:profile.downloadLinks});
 registerInvoiceDelivery(app,{get,records});
 registerInvoiceLifecycle(app,{get,save,records,setting,today:berlin});
 const googleEnabled = Boolean(publicUrl && process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);

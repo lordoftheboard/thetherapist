@@ -1,5 +1,6 @@
 import {spawn, execFileSync} from 'node:child_process';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, rmSync, existsSync, writeFileSync} from 'node:fs';
+import {randomBytes} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {createServer} from 'node:net';
@@ -35,6 +36,8 @@ export function createPractice(dataDir, slug, name, user, password, env = {}){
 
 export async function startServer({dataDir = tempDir(), env = {}} = {}){
   const port = await freePort();
+  // Im Profil saas stellt der Betreiber den Serverschlüssel bereit.
+  if (env.PRAXIS_PROFILE === 'saas' && !existsSync(serverKeyFile(dataDir))) writeFileSync(serverKeyFile(dataDir), randomBytes(32).toString('base64'), {mode: 0o600});
   const child = spawn(process.execPath, ['server.js'], {
     cwd: root,
     env: {...process.env, DATA_DIR: dataDir, SERVER_KEY_FILE: serverKeyFile(dataDir), PORT: String(port), PRACTICE_BIND_ADDRESS: '127.0.0.1', DEMO: '1', ...env},

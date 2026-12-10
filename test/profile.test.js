@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {spawnSync, execFileSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
 import {join, resolve} from 'node:path';
+import {randomUUID} from 'node:crypto';
 import {request as httpsRequest} from 'node:https';
 import {get as httpGet} from 'node:http';
 import {loadProfile, ProfileError, hostName} from '../config/profile.js';
@@ -135,7 +136,7 @@ test('saas: Verschlüsselung und Zwei-Faktor-Anmeldung sind Pflicht', async () =
   assert.equal(created.status, 0, created.stderr);
   assert.match(created.stdout, /Verschlüsselung eingeschaltet/);
 
-  const server = await startServer({dataDir: dir, env: saasEnv});
+  let server = await startServer({dataDir: dir, env: saasEnv});
   try {
     const api = client(server.base);
     assert.equal((await api.post('/api/setup', {practiceName: 'X', username: 'x1', password})).status, 409);
@@ -172,6 +173,22 @@ test('saas: Verschlüsselung und Zwei-Faktor-Anmeldung sind Pflicht', async () =
     const text = Buffer.from(csv.data).toString('utf8');
     assert.match(text, /^﻿Zeit \(UTC\);Benutzer;Rolle;Methode;Route;Datensatz;Status/);
     assert.match(text, /;POST;\/api\/account\/mfa\/enable;;200/);
+
+    // Download-Link: auch nach einem Neustart bei gesperrter Praxis abrufbar.
+    await api.post('/api/invoice-settings', {name: 'Lisa', practiceName: 'Neue Praxis', greeting: '', iban: '', email: 'praxis@example.org', therapistAddress: '', practiceAddress: ''});
+    const patient = (await api.post('/api/records/patients', {name: 'Erika Muster', email: 'erika@example.org', emailConsent: true})).data;
+    const visit = (await api.post('/api/records/findings', {patient: patient.id, kind: 'session', date: '2026-01-02', time: '09:00', duration: 45, therapy: 'physio', notes: 'Rücken'})).data;
+    const draft = (await api.post('/api/records/invoices', {patient: patient.id, title: 'Therapie', date: '2026-01-03', status: 'Entwurf', sessionIds: [visit.id]})).data;
+    assert.equal((await api.post('/api/invoices/' + draft.id + '/issue')).status, 200);
+    const linked = await api.post('/api/invoices/' + draft.id + '/email', {id: randomUUID(), recipient: 'erika@example.org', subject: 'Rechnung', body: 'Guten Tag', mode: 'test', delivery: 'link', protect: true});
+    assert.equal(linked.status, 200, JSON.stringify(linked.data));
+    const downloadCode = {'X-Download-Code': new URL(linked.data.downloadUrl).hash.slice(1)};
+    await server.stop();
+    server = await startServer({dataDir: dir, env: saasEnv});
+    assert.equal((await client(server.base, api.cookie()).get('/api/data')).status, 423);
+    const download = await client(server.base).post('/api/public-download', {}, downloadCode);
+    assert.equal(download.status, 200);
+    assert.equal(Buffer.from(download.data).subarray(0, 5).toString(), '%PDF-');
   } finally { await server.stop(); cleanup(dir); }
 });
 
