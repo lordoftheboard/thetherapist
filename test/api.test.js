@@ -21,7 +21,9 @@ test('Anmeldung, Sitzung und Abmeldung einer provisionierten Praxis', async () =
   assert.equal((await api.post('/api/login', {slug: 'praxis-test', user: 'leitung', password: 'falsch-falsch-falsch'})).status, 401);
   assert.equal((await api.post('/api/login', {slug: 'praxis-test', user: 'leitung', password: 'sehr-geheimes-passwort'})).status, 200);
   const session = await api.get('/api/session');
-  assert.deepEqual(session.data.account, {name: 'Praxis Test', user: 'leitung', demo: false});
+  const {id, created, ...account} = session.data.account;
+  assert.deepEqual(account, {name: 'Praxis Test', user: 'leitung', demo: false, username: 'leitung', displayName: 'leitung', role: 'owner',
+    active: true, mfa: false, mustChangePassword: false, roleLabel: 'Praxisleitung', permissions: ['patients', 'clinical', 'billing', 'settings', 'users']});
   const data = await api.get('/api/data');
   assert.equal(data.status, 200);
   assert.deepEqual(data.data.patients, []);

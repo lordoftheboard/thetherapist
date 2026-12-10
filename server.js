@@ -10,8 +10,14 @@ import {normalizeIban,validIban,registerBanking} from './banking.js';
 import {registerPublicQuestionnaires, registerPrivateQuestionnaires} from './questionnaires.js';
 import {openRegistry} from './db/registry.js';
 import {tenantPool,records as recordStore,RevisionConflictError,settings,patientPhotos,sessionPhotos,anamnesisScans,shipments} from './db/tenant.js';
+import {publicUser} from './db/registry.js';
+import {audit} from './db/audit.js';
+import {hashPassword,verifyPassword,passwordProblem} from './auth/passwords.js';
+import {verifyCode} from './auth/totp.js';
+import {roles,can} from './auth/roles.js';
+import {permissionFor,validUsername,registerAccount,registerUsers} from './auth/routes.js';
 import express from 'express';
-import {randomUUID, randomBytes, scryptSync, timingSafeEqual, createHash} from 'node:crypto';
+import {randomUUID, randomBytes, createHash} from 'node:crypto';
 import {mkdirSync, existsSync} from 'node:fs';
 import {resolve, join} from 'node:path';
 import {execFile, execFileSync} from 'node:child_process';
@@ -65,14 +71,31 @@ function updateDemoTimeline(db){
   }
   set(db,'anna-timeline-v2','1');
 }
-if(process.argv[2]==='create') {
+const cli=process.argv[2];
+if(['create','reset-password','reset-mfa'].includes(cli)) {
   const [slug,name,user]=process.argv.slice(3);
   const password=process.env.PRACTICE_PASSWORD;
-  if(!/^[a-z0-9-]{2,40}$/.test(slug||'') || slug.startsWith('demo-') || !name || !user || !password || password.length<12) throw Error('Praxiskennung, Praxisname, Benutzername und PRACTICE_PASSWORD (mindestens 12 Zeichen) erforderlich.');
-  const id=randomUUID(), salt=randomBytes(16).toString('hex');
-  database(id);
-  registry.accounts.create({id,slug,name,user,salt,hash:scryptSync(password,salt,64).toString('hex')});
-  console.log('Praxis angelegt.');
+  if(cli==='create'){
+    if(!/^[a-z0-9-]{2,40}$/.test(slug||'') || slug.startsWith('demo-') || !name || !validUsername(user) || passwordProblem(password)) throw Error('Praxiskennung, Praxisname, Benutzername und PRACTICE_PASSWORD (mindestens 12 Zeichen) erforderlich.');
+    const id=randomUUID();
+    database(id);
+    registry.accounts.create({id,slug,name,owner:{username:user,displayName:user,...hashPassword(password)}});
+    console.log('Praxis angelegt.');
+  }else{
+    // Notfallzugang über die Kommandozeile: npm start -- reset-password <praxis> <benutzer>
+    const username=name;
+    const account=registry.accounts.bySlug(slug||'');
+    const target=account&&registry.users.list(account.id).find(item=>item.username===username);
+    if(!target) throw Error('Praxis oder Benutzer nicht gefunden.');
+    if(cli==='reset-password'){
+      if(passwordProblem(password)) throw Error('PRACTICE_PASSWORD mit mindestens 12 Zeichen erforderlich.');
+      registry.users.setPassword(target.id,hashPassword(password),{mustChange:true});
+      console.log('Passwort gesetzt. Es muss bei der nächsten Anmeldung geändert werden.');
+    }else{
+      registry.users.disableTotp(target.id);
+      console.log('Zwei-Faktor-Anmeldung entfernt.');
+    }
+  }
   process.exit();
 }
 if (!demo && !publicUrl?.startsWith('https://') && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(publicUrl||'')) throw Error('PUBLIC_URL muss HTTPS verwenden.');
@@ -94,9 +117,9 @@ const cookieOptions={httpOnly:true,secure:publicUrl?.startsWith('https://') || f
 const demoCookieOptions=cookieOptions.secure
   ? {...cookieOptions,sameSite:'none',partitioned:true}
   : {...cookieOptions,sameSite:'lax'};
-function session(res,id,isDemo=false) {
+function session(res,userId,isDemo=false) {
   const token=randomBytes(32).toString('hex');
-  registry.sessions.create(digest(token),id,Date.now()+86400000*7);
+  registry.sessions.create(digest(token),userId,Date.now()+86400000*7);
   res.cookie(isDemo?'praxis_demo':'praxis_session',token,{...(isDemo?demoCookieOptions:{...cookieOptions,sameSite:'lax'}),maxAge:86400000*7});
 }
 app.use('/api',(req,res,next)=>{
@@ -104,42 +127,90 @@ app.use('/api',(req,res,next)=>{
   for(const [,name,token] of candidates.sort((a,b)=>a[1]==='praxis_session'&&b[1]==='praxis_demo'?-1:a[1]===b[1]?0:1)){
     if(name==='praxis_demo' && !demo) continue;
     const hashed=digest(token);
-    const account=registry.sessions.account(hashed);
-    if(account && (account.hash || demo) && (name!=='praxis_demo'||!account.hash)){
+    const found=registry.sessions.lookup(hashed);
+    if(found && (!found.account.demo || demo) && (name!=='praxis_demo'||found.account.demo)){
       req.token=hashed;
-      req.account=account;
+      req.user=found.user;
+      // req.account.user bleibt für die Fachmodule der Anzeigename des Benutzers.
+      req.account={...found.account,user:found.user.display_name};
       break;
     }
   }
   next();
 });
-const attempts = new Map();
+// Protokolliert Aufrufe einer Praxis ohne Inhalte: Pfad mit Platzhaltern statt IDs.
+const idSegment=/^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32,64}(?::\d+)?)$/i;
+function auditEntry(db,req,status,route){
+  const segments=(route??req.originalUrl.split('?')[0].replace(/^\/api(?=\/|$)/,'')).split('/');
+  const target=[...segments].reverse().find(segment=>idSegment.test(segment))||null;
+  try{
+    audit.log(db,{user:req.user?.id,userName:req.user?.display_name,role:req.user?.role,method:req.method,
+      route:'/api'+segments.map(segment=>idSegment.test(segment)?':id':segment).join('/'),target,status});
+  }catch(error){console.error('Zugriffsprotokoll konnte nicht geschrieben werden.');}
+}
+// Fehlversuche je IP-Adresse und je Benutzerkonto innerhalb einer Minute.
+// Erfolgreiche Anmeldungen zählen nicht, damit mehrere Personen hinter einer
+// gemeinsamen Adresse (Praxisnetz) sich nicht gegenseitig aussperren.
+const failures=new Map();
+const failureLimits={ip:30,login:8};
+function failureCount(key){
+  const entry=failures.get(key);
+  return entry?.until>Date.now()?entry.count:0;
+}
+function recordFailure(key){
+  const entry=failures.get(key);
+  failures.set(key,entry?.until>Date.now()?{...entry,count:entry.count+1}:{count:1,until:Date.now()+60000});
+  if(failures.size>10000)for(const [name,value] of failures)if(value.until<=Date.now())failures.delete(name);
+}
 app.post('/api/login',(req,res)=>{
-  const key=req.ip;
-  const previous=attempts.get(key);
-  const count=previous?.until>Date.now()?previous.count+1:1;
-  attempts.set(key,{count,until:count===1?Date.now()+60000:previous.until});
-  if(count>8) return res.status(429).json({error:'Bitte warte eine Minute.'});
-  const account=registry.accounts.findLogin(String(req.body.slug||''),String(req.body.user||''));
-  const hash=scryptSync(String(req.body.password||'').slice(0,512),account?.salt||'temp-salt',64);
-  if(!account || !timingSafeEqual(hash,Buffer.from(account.hash,'hex'))) return res.status(401).json({error:'Anmeldedaten ungültig.'});
+  const slug=String(req.body.slug||''),username=String(req.body.user||'');
+  const keys={ip:'ip:'+req.ip,login:'login:'+slug+'\n'+username};
+  if(failureCount(keys.ip)>=failureLimits.ip||failureCount(keys.login)>=failureLimits.login){
+    return res.status(429).json({error:'Zu viele Fehlversuche. Bitte warte eine Minute.'});
+  }
+  const fail=()=>{recordFailure(keys.ip);recordFailure(keys.login);};
+  const user=registry.users.findLogin(slug,username);
+  const logLogin=(status,what)=>{ if(user){ const db=database(user.tenant); auditEntry(db,{...req,user,method:'POST'},status,'/'+what); } };
+  if(!verifyPassword(req.body.password,user)){
+    fail();
+    logLogin(401,'login');
+    return res.status(401).json({error:'Anmeldedaten ungültig.'});
+  }
+  if(user.totp_secret){
+    if(!req.body.code) return res.status(401).json({error:'Bitte gib den Code aus deiner Authenticator-App ein.',mfaRequired:true});
+    const counter=verifyCode(user.totp_secret,req.body.code,{lastCounter:user.totp_last});
+    if(counter===null||!registry.users.useTotp(user.id,counter)){
+      fail();
+      logLogin(401,'login/mfa');
+      return res.status(401).json({error:'Der Code ist ungültig oder wurde bereits verwendet.',mfaRequired:true});
+    }
+  }
   if(req.token) registry.sessions.delete(req.token);
+  registry.sessions.prune();
   res.clearCookie('praxis_demo',demoCookieOptions);
-  session(res,account.id);
-  res.json({ok:true});
+  session(res,user.id);
+  logLogin(200,'login');
+  res.json({ok:true,mustChangePassword:user.must_change_password===1});
 });
 app.post('/api/demo',(req,res)=>{
   if(!demo) return res.sendStatus(404);
   if(req.account) return res.json({ok:true});
   const id=randomUUID();
   seed(database(id));
-  registry.accounts.create({id,slug:'demo-'+id,name:'Praxis am Park',user:'Lisa Wagner'});
-  session(res,id,true);
+  const owner=registry.accounts.create({id,slug:'demo-'+id,name:'Praxis am Park',demo:true,owner:{username:'lisa.wagner',displayName:'Lisa Wagner'}});
+  session(res,owner.id,true);
   res.json({ok:true});
 });
-app.get('/api/session',(req,res)=>res.json({demoAvailable:demo,account:req.account?{name:req.account.name,user:req.account.user,demo:!req.account.hash}:null}));
+const sessionInfo=req=>req.user?{
+  name:req.account.name,user:req.user.display_name,demo:req.account.demo,...publicUser(req.user),
+  roleLabel:roles[req.user.role].label,permissions:roles[req.user.role].permissions
+}:null;
+app.get('/api/session',(req,res)=>res.json({demoAvailable:demo,account:sessionInfo(req)}));
 app.post('/api/logout',(req,res)=>{
-  if(req.token) registry.sessions.delete(req.token);
+  if(req.token){
+    registry.sessions.delete(req.token);
+    auditEntry(database(req.account.id),req,200);
+  }
   res.clearCookie('praxis_session',cookieOptions);
   res.clearCookie('praxis_demo',demoCookieOptions);
   res.json({ok:true});
@@ -148,10 +219,21 @@ registerPublicQuestionnaires(app,registry,database,(db,id)=>get(db,'patients',id
 app.use('/api',(req,res,next)=>{
   if(!req.account) return res.status(401).json({error:'Bitte melde dich an.'});
   req.db=database(req.account.id);
-  if(!req.account.hash) updateDemoTimeline(req.db);
+  res.on('finish',()=>auditEntry(req.db,req,res.statusCode));
+  // Nach einem vom Administrator gesetzten Passwort ist zuerst ein eigenes zu wählen.
+  if(req.user.must_change_password===1&&req.path!=='/account/password'){
+    return res.status(403).json({error:'Bitte lege zuerst ein eigenes Passwort fest.',passwordChange:true});
+  }
+  const permission=permissionFor(req);
+  if(permission!=='self'&&!can(req.user.role,permission)){
+    return res.status(403).json({error:'Für diese Funktion fehlt deiner Rolle die Berechtigung.'});
+  }
+  if(req.account.demo) updateDemoTimeline(req.db);
   snapshotLegacyInvoices(req,{get,records,setting,set});
   next();
 });
+registerAccount(app,{registry,demoMode:()=>demo});
+registerUsers(app,{registry});
 registerPrivateQuestionnaires(app,registry,(db,id)=>get(db,'patients',id),publicUrl);
 registerBanking(app,records);
 registerTariffs(app,get,berlin);
@@ -177,8 +259,16 @@ app.get('/api/data',(req,res)=>{
   data.appointments=data.appointments.map(a=>({...a,smsStatus:smsStatus.get(a.id)}));
   data.sessionPhotos=sessionPhotos.list(req.db);
   data.anamnesisScans=anamnesisScans.list(req.db);
+  if(!can(req.user.role,'clinical')){
+    // Ohne klinische Berechtigung nur die für die Abrechnung nötigen Angaben
+    // zu Sitzungen, keine Inhalte aus Verlauf, Anamnese und Befunden.
+    data.findings=data.findings.filter(item=>item.kind==='session').map(({id,patient,kind,date,time,duration,therapy,houseVisit,planned,revision})=>
+      ({id,patient,kind,date,time,duration,therapy,houseVisit,planned,revision}));
+    data.sessionPhotos=data.sessionPhotos.filter(photo=>photo.type==='appointments');
+    data.anamnesisScans=[];
+  }
   const presentation=invoicePresentation(req.db,req.account,setting);
-  data.settings={therapistName:presentation.name,practiceName:presentation.practiceName,ocrEnabled:!!ocrLanguages,googleEnabled:googleEnabled&&!!req.account.hash,googleConnected:!!setting(req.db,'google'),smsEnabled:smsEnabled&&!!req.account.hash,smsActive:setting(req.db,'sms')==='on'};
+  data.settings={therapistName:presentation.name,practiceName:presentation.practiceName,ocrEnabled:!!ocrLanguages,googleEnabled:googleEnabled&&!req.account.demo,googleConnected:!!setting(req.db,'google'),smsEnabled:smsEnabled&&!req.account.demo,smsActive:setting(req.db,'sms')==='on'};
   res.json(data);
 });
 const fields={patients:['name','email','phone','birth','sms','iban','street','postcode','city','country'],appointments:['patient','date','time','title','duration','sms','notes'],findings:['patient','title','date','notes'],invoices:['patient','title','date','amount','status']};
@@ -380,9 +470,11 @@ app.post('/api/session-photos/:type/:entry',(req,res)=>{
   sessionPhotos.add(req.db,{id,type,entry,...photo});
   res.status(201).json({id,type,entry});
 });
+// Fotos an Verlaufseinträgen sind klinische Inhalte, Fotos an Terminen nicht.
+const sessionPhotoAllowed=(req,photo)=>photo.type==='appointments'||can(req.user.role,'clinical');
 app.get('/api/session-photos/:id',(req,res)=>{
   const photo=sessionPhotos.get(req.db,req.params.id);
-  if(!photo) return res.sendStatus(404);
+  if(!photo||!sessionPhotoAllowed(req,photo)) return res.sendStatus(404);
   if(photo.mime==='application/pdf'){
     const edition=photo.label?.match(/(Kurzfassung|Langfassung)\.pdf$/)?.[1];
     const filename='Anamnese-Fragebogen'+(edition?'-'+edition:'')+'.pdf';
@@ -391,7 +483,8 @@ app.get('/api/session-photos/:id',(req,res)=>{
   res.type(photo.mime).send(Buffer.from(photo.bytes));
 });
 app.delete('/api/session-photos/:id',(req,res)=>{
-  if(!sessionPhotos.delete(req.db,req.params.id)) return res.sendStatus(404);
+  const photo=sessionPhotos.get(req.db,req.params.id);
+  if(!photo||!sessionPhotoAllowed(req,photo)||!sessionPhotos.delete(req.db,req.params.id)) return res.sendStatus(404);
   res.json({ok:true});
 });
 
@@ -443,7 +536,7 @@ app.put('/api/anamnesis-scans/:id/text',(req,res)=>{
 const oauthStates=new Map();
 const callbackUrl=()=>new URL('/api/google/callback',publicUrl).href;
 app.get('/api/google/connect',(req,res)=>{
-  if(!googleEnabled||!req.account.hash) return res.sendStatus(403);
+  if(!googleEnabled||req.account.demo) return res.sendStatus(403);
   const state=randomBytes(32).toString('hex');
   const verifier=randomBytes(32).toString('base64url');
   oauthStates.set(state,{token:req.token,verifier,expires:Date.now()+600000});
@@ -483,7 +576,7 @@ app.get('/api/google/busy',async(req,res)=>{
   res.json(calendar.busy||[]);
 });
 app.post('/api/sms',(req,res)=>{
-  if(!smsEnabled||!req.account.hash) return res.status(400).json({error:'Für den Versand fehlen SMS-Zugangsdaten.'});
+  if(!smsEnabled||req.account.demo) return res.status(400).json({error:'Für den Versand fehlen SMS-Zugangsdaten.'});
   set(req.db,'sms',req.body.active===true?'on':'off');
   res.json({ok:true});
 });

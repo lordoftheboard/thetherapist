@@ -292,5 +292,24 @@ export const tenantMigrations=[
       const broken=db.prepare('PRAGMA foreign_key_check').all();
       if(broken.length)throw Error('Fremdschlüsselprüfung fehlgeschlagen: '+broken.length+' Verweise.');
     }
+  },
+  {
+    version:3,
+    name:'Zugriffsprotokoll',
+    up(db){
+      // Wer hat wann welche Funktion für welchen Datensatz aufgerufen.
+      // Enthält bewusst keine Inhalte, nur IDs.
+      db.exec(`
+        CREATE TABLE audit_log (
+          id INTEGER PRIMARY KEY,
+          at INTEGER NOT NULL,
+          user TEXT, user_name TEXT, role TEXT,
+          method TEXT NOT NULL, route TEXT NOT NULL, target TEXT,
+          status INTEGER NOT NULL
+        );
+        CREATE INDEX audit_log_at ON audit_log(at);
+        CREATE INDEX audit_log_target ON audit_log(target);
+      `);
+    }
   }
 ];

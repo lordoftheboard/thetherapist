@@ -1,41 +1,88 @@
-// Zugriff auf die zentrale Registry (accounts.sqlite).
-// Alle SQL-Anweisungen für Praxen, Anmeldedaten, Sitzungen und öffentliche
-// Link-Tokens liegen hier, damit Routen nicht direkt auf Tabellen zugreifen.
+// Zugriff auf die zentrale Registry (accounts.sqlite): Praxen, Benutzer,
+// Sitzungen und die Zuordnung öffentlicher Links zu einer Praxis.
+// Die Registry enthält keine Patientendaten.
 import {DatabaseSync} from 'node:sqlite';
 import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
 import {migrate} from './migrate.js';
 import {registryMigrations} from './registry-migrations.js';
+import {savepoint} from './transaction.js';
+
+// Benutzer ohne Geheimnisse, wie ihn Routen und Oberfläche sehen.
+export const publicUser=user=>user&&({
+  id:user.id,username:user.username,displayName:user.display_name,role:user.role,
+  active:user.active===1,mfa:Boolean(user.totp_secret),mustChangePassword:user.must_change_password===1,created:user.created
+});
 
 export function openRegistry(dataDir){
   const db=new DatabaseSync(join(dataDir,'accounts.sqlite'));
+  db.exec('PRAGMA foreign_keys=ON');
   migrate(db,registryMigrations,'accounts.sqlite');
+  const users={
+    create({tenant,username,displayName,role,salt=null,hash=null,mustChangePassword=false}){
+      const id=randomUUID();
+      db.prepare(`INSERT INTO users (id,tenant,username,display_name,role,salt,hash,must_change_password,created)
+        VALUES (?,?,?,?,?,?,?,?,?)`).run(id,tenant,username,displayName,role,salt,hash,mustChangePassword?1:0,Date.now());
+      return users.get(id);
+    },
+    get:id=>db.prepare('SELECT * FROM users WHERE id=?').get(id),
+    inTenant:(tenant,id)=>db.prepare('SELECT * FROM users WHERE tenant=? AND id=?').get(tenant,id),
+    // Aktiver Benutzer einer Praxis mit Passwort, für die Anmeldung.
+    findLogin:(slug,username)=>db.prepare(`SELECT u.* FROM users u JOIN accounts a ON a.id=u.tenant
+      WHERE a.slug=? AND u.username=? AND u.active=1 AND u.hash IS NOT NULL AND a.demo=0`).get(slug,username),
+    list:tenant=>db.prepare('SELECT * FROM users WHERE tenant=? ORDER BY display_name COLLATE NOCASE,username').all(tenant),
+    usernameTaken:(tenant,username,exceptId='')=>Boolean(db.prepare('SELECT 1 FROM users WHERE tenant=? AND username=? AND id<>?').get(tenant,username,exceptId)),
+    activeOwners:tenant=>db.prepare("SELECT COUNT(*) AS n FROM users WHERE tenant=? AND role='owner' AND active=1").get(tenant).n,
+    update(id,{displayName,role,active}){
+      savepoint(db,()=>{
+        db.prepare('UPDATE users SET display_name=?,role=?,active=? WHERE id=?').run(displayName,role,active?1:0,id);
+        // Deaktivierte Benutzer verlieren sofort alle Sitzungen.
+        if(!active)db.prepare('DELETE FROM sessions WHERE user=?').run(id);
+      });
+    },
+    setPassword(id,{salt,hash},{mustChange=false,keepSession=null}={}){
+      savepoint(db,()=>{
+        db.prepare('UPDATE users SET salt=?,hash=?,must_change_password=? WHERE id=?').run(salt,hash,mustChange?1:0,id);
+        // Nach einer Passwortänderung gelten nur noch die eigene Sitzung bzw. keine.
+        db.prepare('DELETE FROM sessions WHERE user=? AND token IS NOT ?').run(id,keepSession);
+      });
+    },
+    setPendingTotp:(id,secret)=>db.prepare('UPDATE users SET totp_pending=? WHERE id=?').run(secret,id),
+    enableTotp:(id,counter)=>db.prepare('UPDATE users SET totp_secret=totp_pending,totp_pending=NULL,totp_last=? WHERE id=? AND totp_pending IS NOT NULL').run(counter,id).changes>0,
+    disableTotp:id=>db.prepare('UPDATE users SET totp_secret=NULL,totp_pending=NULL,totp_last=NULL WHERE id=?').run(id),
+    // Merkt sich den zuletzt verwendeten Zeitschritt; false, wenn er schon verwendet wurde.
+    useTotp:(id,counter)=>db.prepare('UPDATE users SET totp_last=? WHERE id=? AND (totp_last IS NULL OR totp_last<?)').run(counter,id,counter).changes>0
+  };
   return {
     db,
     accounts:{
-      create({id,slug,name,user,salt=null,hash=null}){
-        db.prepare('INSERT INTO accounts (id,slug,name,user,salt,hash) VALUES (?,?,?,?,?,?)').run(id,slug,name,user,salt,hash);
+      // Legt eine Praxis mit ihrem ersten Benutzer (Praxisleitung) an.
+      create({id,slug,name,demo=false,owner}){
+        return savepoint(db,()=>{
+          db.prepare('INSERT INTO accounts (id,slug,name,demo) VALUES (?,?,?,?)').run(id,slug,name,demo?1:0);
+          return users.create({tenant:id,role:'owner',...owner});
+        });
       },
-      // Nur Praxen mit Passwort; Demo-Praxen haben keinen Login.
-      findLogin(slug,user){
-        return db.prepare('SELECT * FROM accounts WHERE slug=? AND user=? AND hash IS NOT NULL').get(slug,user);
-      },
-      withLogin(){
-        return db.prepare('SELECT id FROM accounts WHERE hash IS NOT NULL').all().map(row=>row.id);
-      }
+      get:id=>db.prepare('SELECT * FROM accounts WHERE id=?').get(id),
+      bySlug:slug=>db.prepare('SELECT * FROM accounts WHERE slug=?').get(slug),
+      // Praxen mit echtem Login, z. B. für den SMS-Hintergrundjob.
+      withLogin:()=>db.prepare('SELECT id FROM accounts WHERE demo=0').all().map(row=>row.id)
     },
+    users,
     sessions:{
-      create(tokenHash,tenant,expires){
-        db.prepare('INSERT INTO sessions (token,tenant,expires) VALUES (?,?,?)').run(tokenHash,tenant,expires);
+      create:(tokenHash,user,expires)=>db.prepare('INSERT INTO sessions (token,user,expires) VALUES (?,?,?)').run(tokenHash,user,expires),
+      // Praxis und Benutzer zu einer gültigen Sitzung eines aktiven Benutzers.
+      lookup(tokenHash,now=Date.now()){
+        const row=db.prepare(`SELECT a.id AS account_id,a.slug,a.name,a.demo,u.* FROM sessions s
+          JOIN users u ON u.id=s.user JOIN accounts a ON a.id=u.tenant
+          WHERE s.token=? AND s.expires>? AND u.active=1`).get(tokenHash,now);
+        if(!row)return null;
+        const {account_id,slug,name,demo,...user}=row;
+        return {account:{id:account_id,slug,name,demo:demo===1},user};
       },
-      // Liefert die Praxis zu einer gültigen Sitzung.
-      account(tokenHash,now=Date.now()){
-        return db.prepare('SELECT accounts.* FROM sessions JOIN accounts ON accounts.id=sessions.tenant WHERE token=? AND expires>?').get(tokenHash,now);
-      },
-      delete(tokenHash){
-        db.prepare('DELETE FROM sessions WHERE token=?').run(tokenHash);
-      }
+      delete:tokenHash=>db.prepare('DELETE FROM sessions WHERE token=?').run(tokenHash),
+      prune:(now=Date.now())=>db.prepare('DELETE FROM sessions WHERE expires<=?').run(now)
     },
-    // Zuordnung öffentlicher Fragebogen-Links zu einer Praxis.
     questionnaireTokens:{
       create(id,tenant,expires){
         db.prepare('DELETE FROM questionnaire_tokens WHERE expires<=?').run(Date.now());

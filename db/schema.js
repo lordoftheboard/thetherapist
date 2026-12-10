@@ -47,12 +47,19 @@ export const tenantColumns={
 
   billing_rates:{id:S,therapy:G,duration:G,starts:G,cents:G},
 
+  // Nur IDs, Routen und Status. user_name ist der Name von Praxispersonal.
+  audit_log:{id:S,at:S,user:S,user_name:G,role:S,method:S,route:S,target:S,status:S},
+
   sent_mail:{id:S,invoice:S,number:S,recipient:X,subject:X,body:X,sentAt:S,filename:X,pdf:X},
   mail_delivery:{id:S,sender:G,mode:S,state:S}
 };
 
 export const registryColumns={
-  accounts:{id:S,slug:S,name:G,user:S,salt:S,hash:S},
-  sessions:{token:S,tenant:S,expires:S},
+  accounts:{id:S,slug:S,name:G,demo:S},
+  // Das TOTP-Geheimnis ist ein Anmeldegeheimnis und wird in Phase 4 mit
+  // einem Schlüssel des Servers verschlüsselt.
+  users:{id:S,tenant:S,username:S,display_name:G,role:S,salt:S,hash:S,must_change_password:S,
+    totp_secret:X,totp_pending:X,totp_last:S,active:S,created:S},
+  sessions:{token:S,user:S,expires:S},
   questionnaire_tokens:{id:S,tenant:S,expires:S}
 };

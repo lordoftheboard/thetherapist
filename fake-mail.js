@@ -31,7 +31,7 @@ export function registerFakeMail(app,{get,setting}){
   const accounts=smtpAccounts(process.env.SMTP_ACCOUNTS);
   function context(req,invoice){
     const settings=invoicePresentation(req.db,req.account,setting);
-    const smtp=req.account.hash?accounts.get(req.account.slug):undefined;
+    const smtp=req.account.demo?undefined:accounts.get(req.account.slug);
     const patient=get(req.db,'patients',invoice.patient);
     const recipients=allowedRecipients(patient);
     const sender=cleanEmail(settings.email);

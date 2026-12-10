@@ -40,7 +40,23 @@ Eine Praxis kann über die Kommandozeile provisioniert werden. `PRACTICE_PASSWOR
 npm start -- create praxis-nord "Praxis Nord" praxisleitung
 ```
 
-Beim Betrieb mit Praxis-Login `DEMO=0` und `PUBLIC_URL=https://praxis.example.de` setzen. Für lokale Tests ist `http://localhost:3000` zulässig. Der HTTPS-Endpunkt muss extern bereitgestellt werden. In diesem MVP gibt es einen Praxiszugang pro Mandant und serverseitig provisionierte Praxen.
+Beim Betrieb mit Praxis-Login `DEMO=0` und `PUBLIC_URL=https://praxis.example.de` setzen. Für lokale Tests ist `http://localhost:3000` zulässig. Der HTTPS-Endpunkt muss extern bereitgestellt werden. Praxen werden serverseitig provisioniert. Der dabei angelegte Benutzer ist die Praxisleitung.
+
+## Benutzer, Rollen und Zwei-Faktor-Anmeldung
+
+Die Praxisleitung legt unter „Benutzer & Rollen“ weitere Benutzer an und vergibt eine Rolle: Praxisleitung, Therapeut/in oder Verwaltung (ohne Verlauf, Befunde und Anamnese). Neue Benutzer bekommen ein vorläufiges Passwort und müssen es bei der ersten Anmeldung ändern. Unter „Mein Konto“ ändert jeder Benutzer das eigene Passwort und richtet die Zwei-Faktor-Anmeldung mit einer Authenticator-App ein. Auf derselben Seite wie die Benutzer zeigt das Zugriffsprotokoll, wer wann welche Funktion aufgerufen hat, ohne Inhalte.
+
+Notfallzugang mit Zugriff auf den Server:
+
+```sh
+PRACTICE_PASSWORD='vorläufiges Passwort' npm start -- reset-password praxis-nord praxisleitung
+```
+
+```sh
+npm start -- reset-mfa praxis-nord praxisleitung
+```
+
+Die Rechte und das Rollenmodell beschreibt [ARCHITEKTUR.md](ARCHITEKTUR.md), Abschnitt 6.
 
 ## Google Kalender
 

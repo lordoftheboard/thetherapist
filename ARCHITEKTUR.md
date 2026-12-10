@@ -133,12 +133,27 @@ SMS-Erinnerungen laufen auch nachts. Ohne aktive Sitzung ist der Praxisschlüsse
 
 ## 6. Mehrbenutzerbetrieb
 
-- Die **Registry** enthält nur Praxen, Logins (Benutzername, Login-Hash), Sitzungen und die Zuordnung öffentlicher Links zu einer Praxis.
-- Die **Praxisdatenbank** erhält eine Tabelle `users` mit Rolle, Status und verpacktem Praxisschlüssel je Benutzer sowie ein **Zugriffsprotokoll** (wer hat wann welche Akte gelesen oder geändert, ohne Inhalte).
-- **Rollen:** z. B. Praxisleitung (inkl. Benutzerverwaltung und Schlüssel), Therapeut/in (Akten und Rechnungen), Verwaltung (Termine und Rechnungen ohne Verlauf). Die Rechte prüft der Server in jedem Modus, auch bei `none`.
-- **Neuer Benutzer:** Ein Benutzer mit entsperrtem Praxisschlüssel verpackt ihn für den neuen Benutzer.
-- **Entzug:** Login sperren und Schlüsselkopie löschen. Was der Benutzer bereits gesehen oder exportiert hat, bleibt bei ihm. Bei Verdacht auf Missbrauch wird der Praxisschlüssel rotiert.
-- **MFA** ist im SaaS Pflicht und lokal sowie im Praxisnetz empfohlen.
+Umgesetzt in Phase 3 (Registry-Migration 2, Praxis-Migration 3).
+
+- **Benutzer liegen in der Registry** (`users`), nicht in der Praxisdatenbank. Die Anmeldung muss den Benutzer finden, bevor eine Praxisdatenbank geöffnet ist, und ab Phase 4 vor dem Entsperren des Praxisschlüssels. Jeder Benutzer gehört genau zu einer Praxis (`tenant`); der Benutzername ist je Praxis eindeutig. Die verpackten Kopien des Praxisschlüssels kommen in Phase 4 trotzdem in die Praxisdatenbank (je Benutzer-ID), damit eine Sicherung der Praxisdatei zusammen mit den Passwörtern oder dem Wiederherstellungsschlüssel für sich allein lesbar bleibt.
+- **Sitzungen** gehören zu einem Benutzer. Deaktivieren, Passwort setzen und Passwort ändern beenden die übrigen Sitzungen dieses Benutzers.
+- **Rollen** sind fest im Code (`auth/roles.js`):
+
+  | Rolle | Patienten und Termine | Verlauf, Befunde, Anamnese, Fotos | Rechnungen, Zahlungen, Mail | Einstellungen, Tarife, Fragebogen | Benutzer, Protokoll |
+  |---|---|---|---|---|---|
+  | Praxisleitung (`owner`) | ja | ja | ja | ja | ja |
+  | Therapeut/in (`therapist`) | ja | ja | ja | nur lesen, soweit nötig | nein |
+  | Verwaltung (`office`) | ja | nein | ja | nur lesen, soweit nötig | nein |
+
+  Der Server ordnet jede Route über eine zentrale Tabelle (`permissionFor` in `auth/routes.js`) einer Berechtigung zu. Eine Route ohne Eintrag ist verboten, damit neue Routen nicht versehentlich offen sind. Für die Verwaltung filtert `/api/data` Verlauf und Befunde auf die Termindaten ohne Inhalt. Die Oberfläche blendet nicht erlaubte Bereiche nur aus; maßgeblich ist der Server.
+- **Schutz der Praxisleitung:** Die letzte aktive Praxisleitung kann weder deaktiviert noch herabgestuft werden; niemand kann sich selbst deaktivieren oder die eigene Rolle ändern.
+- **Neue Benutzer** bekommen ein vorläufiges Passwort und müssen es bei der ersten Anmeldung ändern. Bis dahin sperrt der Server alle Routen außer der Passwortänderung.
+- **Zwei-Faktor-Anmeldung (TOTP, RFC 6238)** richtet jeder Benutzer unter „Mein Konto“ ein. Ein Code gilt nur einmal (gespeicherter letzter Zähler). Die Praxisleitung kann die Zwei-Faktor-Anmeldung eines Benutzers zurücksetzen. Eine Pflicht je Praxis kommt mit den Betriebsprofilen in Phase 6 (im SaaS Pflicht, lokal und im Praxisnetz empfohlen). Das TOTP-Geheimnis ist in der Klassifikation als vertraulich markiert und wird in Phase 4 verschlüsselt.
+- **Anmeldeschutz:** Nur fehlgeschlagene Anmeldungen zählen, getrennt je IP-Adresse und je Praxis und Benutzer. Ein unbekannter Benutzer kostet dieselbe Rechenzeit wie ein falsches Passwort.
+- **Zugriffsprotokoll** (`audit_log` in der Praxisdatenbank): Zeit, Benutzer, Rolle, Methode, Route mit `:id` statt IDs, betroffene ID und HTTP-Status, für jeden Aufruf unter `/api` sowie An- und Abmeldung. Keine Inhalte, keine Suchbegriffe. Die Praxisleitung sieht es unter „Benutzer & Rollen“. Aufbewahrungsfrist und Export folgen mit Phase 6.
+- **Notfallzugang** ohne Oberfläche, nur mit Zugriff auf den Server:
+  `PRACTICE_PASSWORD=… npm start -- reset-password <praxis> <benutzer>` setzt ein vorläufiges Passwort, `npm start -- reset-mfa <praxis> <benutzer>` entfernt die Zwei-Faktor-Anmeldung. Ab Phase 4 ersetzt `reset-password` den Zugang zu verschlüsselten Daten nicht; dafür gibt es den Wiederherstellungsschlüssel.
+- **Ab Phase 4:** Ein Benutzer mit entsperrtem Praxisschlüssel verpackt ihn für einen neuen Benutzer. Beim Entzug wird die Schlüsselkopie gelöscht. Was der Benutzer bereits gesehen oder exportiert hat, bleibt bei ihm; bei Verdacht auf Missbrauch wird der Praxisschlüssel rotiert.
 
 ## 7. Rechnungsversand
 
@@ -172,7 +187,7 @@ Für Steuerberatung und Aufbewahrung gibt es einen Export im Klartext, der nur m
 | 0 | Architektur festlegen (dieses Dokument) | erledigt |
 | 1 | Versionierte Migrationen, Speicherschicht für Registry und Routen in `server.js`, Tests | erledigt |
 | 2 | `records` in relationale Tabellen aufteilen, Revisionen, SQL der Fachmodule in die Speicherschicht, Klassifikation aller Spalten mit Test | erledigt |
-| 3 | Mehrere Benutzer: `users`, Rollen, Zugriffsprotokoll, MFA | offen |
+| 3 | Mehrere Benutzer in der Registry, Rollen mit serverseitiger Prüfung jeder Route, Zugriffsprotokoll, Zwei-Faktor-Anmeldung, Passwortwechsel, Notfallbefehle | erledigt |
 | 4 | Feldverschlüsselung mit `none`/`aead`, Schlüsselhierarchie, Entsperren beim Login, Wiederherstellungsschlüssel, Wechsel des Modus, Suchindizes, Versandaufträge | offen |
 | 5 | Verschlüsselte Rechnungs-PDFs und Download-Link | offen |
 | 6 | Betriebsprofile `local`/`lan`/`saas`, Demo nur ausdrücklich, Bindung an `127.0.0.1` für `local` | offen |
@@ -181,6 +196,8 @@ Für Steuerberatung und Aufbewahrung gibt es einen Export im Klartext, der nur m
 Phase 3 ist auch ohne Verschlüsselung nutzbar, Phase 4 setzt die Benutzer aus Phase 3 voraus. Jede Phase muss im Modus `none` vollständig funktionieren.
 
 **Vor Phase 4 noch zu erledigen** (beim Aufteilen der Tabellen aufgefallen):
+
+- Die Oberfläche blendet für die Verwaltung die Menüpunkte ohne Berechtigung aus, auf der Patientenseite aber noch nicht jede Schaltfläche für Verlauf und Befunde. Der Server lehnt diese Aufrufe ab (403); die Schaltflächen sollen verschwinden.
 
 - Das Google-OAuth-Token liegt in `settings` und muss in eine eigene Tabelle für Geheimnisse umziehen.
 - Der Betrag einer Bankbuchung wird per `json_extract` aus dem sensiblen `body` gefiltert. Er braucht eine eigene Strukturspalte.
