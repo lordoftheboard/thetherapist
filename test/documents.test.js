@@ -4,7 +4,9 @@ import {DatabaseSync} from 'node:sqlite';
 import {readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {startServer, client, createPractice, tempDir, cleanup} from './helpers.js';
+import sharp from 'sharp';
 import {parseFolderName, matchPatients, nameKey, skipReason} from '../patient-import.js';
+import {makePreview, looksLikeText} from '../document-preview.js';
 
 const password = 'sehr-geheimes-passwort';
 let dir, server;
@@ -153,6 +155,43 @@ test('Import: Patient mit inzwischen erfassten Daten bleibt beim Rückgängigmac
   assert.deepEqual(undone.data, {documents: 1, patients: 0, kept: ['Clara Weiter']});
 });
 
+test('Vorschau: Server wandelt um, was der Browser nicht kann', async () => {
+  const api = await login();
+  const patient = (await api.post('/api/records/patients', {name: 'Vera Vorschau'})).data;
+  const add = async (name, bytes) => (await upload(api, '/api/patients/' + patient.id + '/documents' + query({name}), bytes)).data;
+  const preview = id => fetch(server.base + '/api/documents/' + id + '/preview', {headers: {Cookie: api.cookie()}});
+
+  const tiff = await add('Scan.tiff', await sharp({create: {width: 40, height: 30, channels: 3, background: '#7a5'}}).tiff().toBuffer());
+  let response = await preview(tiff.id);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'image/png');
+  assert.match(response.headers.get('content-disposition'), /^attachment/);
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.deepEqual(await sharp(Buffer.from(await response.arrayBuffer())).metadata().then(({width, height}) => ({width, height})), {width: 40, height: 30});
+
+  const unknown = await add('Messung.xyz', Buffer.from([0, 1, 2, 3, 255, 0, 7]));
+  response = await preview(unknown.id);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {preview: false, reason: 'Für diesen Dateityp gibt es keine Vorschau.'});
+
+  const log = await add('Protokoll.log', Buffer.from('Gerät: Laufband\nDauer: 20 min\n'));
+  response = await preview(log.id);
+  assert.match(response.headers.get('content-type'), /^text\/plain/);
+  assert.equal(await response.text(), 'Gerät: Laufband\nDauer: 20 min\n');
+
+  assert.equal((await api.delete('/api/documents/' + log.id)).status, 200);
+  assert.equal((await preview(log.id)).status, 404);
+});
+
+test('Vorschau ohne LibreOffice: alte Word-Dateien als Text, Office-Formate nicht als Rohtext', async () => {
+  const none = {office: async () => null, mac: false};
+  assert.equal(await makePreview('Brief.rtf', Buffer.from('{\\rtf1 Hallo}'), none), null);
+  assert.equal(await makePreview('Kaputt.doc', Buffer.from('kein Word'), none), null);
+  assert.equal((await makePreview('Notiz.md', Buffer.from('# Hallo'), none)).type, 'text/plain');
+  assert.equal(looksLikeText(Buffer.from('Grüße\r\n\tTab')), true);
+  assert.equal(looksLikeText(Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 0])), false);
+});
+
 test('Berechtigungen: Dokumente klinisch, Import nur Praxisleitung', async () => {
   const owner = await login();
   const patient = (await owner.post('/api/records/patients', {name: 'Rolf Rechte'})).data;
@@ -172,6 +211,7 @@ test('Berechtigungen: Dokumente klinisch, Import nur Praxisleitung', async () =>
   assert.equal((await therapist.get('/api/patients/' + patient.id + '/documents')).status, 200);
   assert.equal((await therapist.post('/api/imports', {})).status, 403);
   assert.equal((await office.get('/api/documents/' + doc.id)).status, 403);
+  assert.equal((await office.get('/api/documents/' + doc.id + '/preview')).status, 403);
   assert.equal((await office.get('/api/patients/' + patient.id + '/documents')).status, 403);
   assert.equal((await office.get('/api/imports')).status, 403);
 });

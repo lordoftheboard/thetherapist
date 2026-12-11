@@ -11,6 +11,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {patientDocuments,imports} from './db/documents.js';
 import {savepoint} from './db/transaction.js';
 import {maxDocumentBytes} from './patient-import.js';
+import {cachedPreview,forgetPreview,missingPreviewReason} from './document-preview.js';
 
 // Im Browser angezeigt werden nur Bilder und PDF; alles andere wird
 // heruntergeladen, damit keine hochgeladene Datei als Seite von Praxisraum läuft.
@@ -88,8 +89,23 @@ export function registerDocuments(app,{records,get,today}){
     res.set({'Content-Disposition':disposition(inline?'inline':'attachment',document.name),'Referrer-Policy':'no-referrer'});
     res.type(inline?document.mime:'application/octet-stream').send(Buffer.from(document.bytes));
   });
+  // Umgewandelte Vorschau (document-preview.js). Wird wie ein Download
+  // ausgeliefert, damit der Browser sie nie als Seite von Praxisraum öffnet.
+  app.get('/api/documents/:id/preview',async(req,res,next)=>{
+    try{
+      const document=patientDocuments.get(req.db,req.params.id);
+      if(!document)return res.sendStatus(404);
+      const preview=await cachedPreview(document,Buffer.from(document.bytes));
+      // Keine Vorschau ist kein Fehler: 200 mit Begründung statt 4xx.
+      if(!preview)return res.set('Cache-Control','no-store').json({preview:false,reason:await missingPreviewReason(document.name)});
+      res.set({'Content-Disposition':'attachment; filename="vorschau"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+      if(preview.note)res.set('X-Preview-Note',encodeURIComponent(preview.note));
+      res.type(preview.type).send(preview.body);
+    }catch(error){next(error);}
+  });
   app.delete('/api/documents/:id',(req,res)=>{
     if(!patientDocuments.delete(req.db,req.params.id))return res.sendStatus(404);
+    forgetPreview(req.params.id);
     res.json({ok:true});
   });
 
@@ -141,6 +157,7 @@ export function registerDocuments(app,{records,get,today}){
     const result={documents:0,patients:0,kept:[]};
     savepoint(req.db,()=>{
       result.documents=imports.deleteDocuments(req.db,req.params.id);
+      forgetPreview();
       for(const patient of imports.createdPatients(req.db,req.params.id)){
         const other=req.db.prepare(`SELECT 1 FROM findings WHERE patient=? UNION ALL SELECT 1 FROM invoices WHERE patient=?
           UNION ALL SELECT 1 FROM appointments WHERE patient=? UNION ALL SELECT 1 FROM patient_documents WHERE patient=?

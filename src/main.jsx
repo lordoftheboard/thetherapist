@@ -744,7 +744,7 @@ function PatientPage({clinical,patient,protocolAppointment,data,refresh,edit,boo
           })}</div>
         </section>):<p className="empty">Noch keine Fotos zu Sitzungen. Lade ein Foto direkt beim passenden Eintrag hoch.</p>}
       </section>}
-      {clinical&&<PatientDocuments key={patient.id} api={api} patientId={patient.id}/>}
+      {clinical&&<PatientDocuments key={patient.id} api={api} patientId={patient.id} Dialog={Dialog}/>}
       {clinical&&<PatientSidebarList title="Befunde" icon={FileText} items={findings} empty="Keine Befunde vorhanden." onOpen={openEntry}/>}
       <PatientSidebarList title="Termine" icon={CalendarDays} items={sidebarAppointments} empty="Keine Termine vorhanden." onOpen={openEntry}
         action={<button className="primary small" onClick={()=>bookAppointment(patient.id)}><CalendarDays size={15}/> Neuen Termin vereinbaren</button>}/>
