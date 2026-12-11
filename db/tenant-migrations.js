@@ -402,5 +402,32 @@ export const tenantMigrations=[
         ALTER TABLE sent_mail ADD COLUMN protected INTEGER;
       `);
     }
+  },
+  {
+    version:6,
+    name:'Kartenzahlungen am Terminal',
+    up(db){
+      db.exec(`
+        -- Zahlungen am Kartenterminal (Stripe, Viva, SumUp). external ist die
+        -- Kennung beim Anbieter, details weitere Kennungen als JSON. Keine
+        -- Kartendaten: die verarbeitet nur das Terminal.
+        CREATE TABLE card_payments (
+          id TEXT PRIMARY KEY,
+          invoice TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+          provider TEXT NOT NULL,
+          external TEXT,
+          details TEXT NOT NULL DEFAULT '{}',
+          cents INTEGER NOT NULL CHECK(cents>0),
+          status TEXT NOT NULL CHECK(status IN ('starting','pending','succeeded','failed','cancelled')),
+          message TEXT,
+          created INTEGER NOT NULL,
+          finished INTEGER,
+          user TEXT
+        );
+        CREATE INDEX card_payments_invoice ON card_payments(invoice);
+        -- Je Rechnung höchstens eine laufende Zahlung.
+        CREATE UNIQUE INDEX card_payments_running ON card_payments(invoice) WHERE status IN ('starting','pending');
+      `);
+    }
   }
 ];

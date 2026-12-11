@@ -169,6 +169,7 @@ Bis auf den Inbox-Schlüssel sind alle Schlüssel **symmetrisch**: Derselbe Schl
 | Serverschlüssel | symmetrisch, 256 Bit | beim ersten Start (`local`, `lan`) oder vom Betreiber (`saas`) | Datei außerhalb von `DATA_DIR` | per HKDF den Schlüssel für die TOTP-Geheimnisse in der Registry |
 | Download-Schlüssel | symmetrisch, 256 Bit | je Link per HKDF aus Token, Praxis und Link-ID | nirgends; das Token steht nur im Link, gespeichert ist sein SHA-256 | die Rechnung in `downloads` (nur `saas`) |
 | PDF-Kennwort | Kennwort, 80 Bit | zufällig je Patientenakte | `patient_secrets`, mit dem Datenschlüssel verschlüsselt | Rechnungs-PDF (AES-256, Revision 6) |
+| API-Schlüssel des Zahlungsanbieters | Zugangsdaten | beim Anbieter erzeugt, in den Einstellungen eingegeben | `secrets`, mit dem Datenschlüssel verschlüsselt | Zugriff auf das Konto bei Stripe, Viva oder SumUp (Abschnitt 7) |
 
 Nicht von der Anwendung verwaltet: Das **TLS-Zertifikat** im Profil `lan` (`TLS_CERT_FILE`, `TLS_KEY_FILE`) ist ebenfalls ein Schlüsselpaar. Es schützt nur die Verbindung zwischen Browser und Server, nicht die gespeicherten Daten.
 
@@ -253,6 +254,17 @@ Ein ungeschützter Anhang ist in keinem Profil möglich; der Server schützt jed
 
 **Export.** `GET /api/invoices/export.csv?year=JJJJ` liefert die ausgestellten Rechnungen im Klartext für Steuerberatung und Aufbewahrung, als CSV mit Semikolon, UTF-8 mit BOM und Schutz vor Formeln. Der Export setzt eine entsperrte Praxis und die Berechtigung „billing“ voraus und wird protokolliert.
 
+### Kartenzahlung am Terminal
+
+**Umgesetzt (Phase 7).** Offene Rechnungen lassen sich an einem Kartenterminal kassieren, über **Stripe Terminal**, **Viva** (Cloud Terminal API) oder **SumUp** (Cloud API für Solo-Terminals). Eingerichtet wird das unter „Einstellungen“ → „Kartenzahlung“ (Berechtigung `settings`); kassieren darf, wer Rechnungen bearbeitet (`billing`). Code: [`payments/providers.js`](payments/providers.js) (je Anbieter ein Adapter mit `readers`, `start`, `status`, `cancel`), [`payments/routes.js`](payments/routes.js), [`db/payments.js`](db/payments.js).
+
+- **Ablauf.** „Mit Karte kassieren“ legt eine Zahlung in `card_payments` an und schickt den offenen Betrag der Rechnung an das gewählte Terminal. Die Oberfläche fragt den Stand alle zwei Sekunden ab; der Server fragt dabei beim Anbieter nach. Webhooks werden nicht verwendet, damit das auch in `local` und `lan` ohne öffentliche Adresse funktioniert. Je Rechnung kann nur eine Zahlung gleichzeitig laufen (eindeutiger Index). Nach zehn Minuten ohne Ergebnis bricht Praxisraum die Zahlung am Terminal ab.
+- **Anrechnung.** Erfolgreiche Kartenzahlungen gehören fest zu ihrer Rechnung. Der Abgleich in [`banking.js`](banking.js) rechnet sie vor den Bankbuchungen an. Kassiert wird nur, was nach Bankbuchungen und früheren Kartenzahlungen noch offen ist. Die Rechnung gilt damit als bezahlt, ihr Status bleibt `Offen` wie bei Banküberweisungen.
+- **Daten.** Praxisraum sieht keine Kartendaten; die verarbeitet nur das Terminal. `card_payments` enthält nur Kennungen beim Anbieter, Betrag, Status und die Meldung des Anbieters. Der API-Schlüssel (Stripe, SumUp) oder das Client-Secret (Viva) liegt in `secrets` und ist im Modus `aead` verschlüsselt. Anbieter, Terminal und weitere Angaben liegen in `settings`. Beim Anbieter erscheint nur „Rechnung <Nummer>“.
+- **Demo.** Die Demo-Praxis bietet nur ein Demo-Terminal, das jede Zahlung nach vier Sekunden bestätigt.
+- **Prüfstand.** Die Tests ([`test/card-payments.test.js`](test/card-payments.test.js)) laufen gegen eine Nachbildung der drei APIs ([`test/payment-mock.js`](test/payment-mock.js)). Endpunkte und Felder von Stripe und SumUp sind mit deren offiziellen SDKs (`stripe` 23.3, `@sumup/sdk` 0.2.6) abgeglichen. Die Viva-Anbindung beruht auf der Beschreibung der Cloud Terminal API (OAuth mit POS-API-Zugangsdaten, `ecr/v1/transactions:sale`, `ecr/v1/sessions/{id}`) und ist nicht gegen die aktuelle Dokumentation geprüft. **Keine der drei Anbindungen ist bisher mit einem echten Konto und Terminal erprobt.**
+- **Offen.** Rückerstattungen laufen über das Portal des Anbieters; ein Storno oder eine Gutschrift in Praxisraum löst keine Rückzahlung aus. Trinkgeld, Ratenzahlung und Vorautorisierung sind nicht vorgesehen. Die Auszahlungen der Anbieter kommen als Sammelbuchung aufs Praxiskonto und werden im Bankabgleich keinem Patienten zugeordnet.
+
 ## 8. Schemamigrationen
 
 **Umgesetzt (Phase 1).** Registry und jede Praxisdatenbank tragen ihre Schemaversion in `PRAGMA user_version`. Die Migrationen liegen in [`db/registry-migrations.js`](db/registry-migrations.js) und [`db/tenant-migrations.js`](db/tenant-migrations.js) und werden von [`db/migrate.js`](db/migrate.js) ausgeführt:
@@ -277,6 +289,7 @@ Ein ungeschützter Anhang ist in keinem Profil möglich; der Server schützt jed
 | 4 | Feldverschlüsselung mit `none`/`aead`, Schlüsselhierarchie, Entsperren beim Login, Wiederherstellungsschlüssel, Wechsel des Modus, Suchindex für Bankbuchungen, Versandaufträge, Eingang für öffentliche Fragebögen | erledigt |
 | 5 | Rechnungs-PDFs mit AES-256 (Revision 6), Kennwort je Patient, Download-Link mit eigenem Schlüssel aus dem Token, CSV-Export | erledigt |
 | 6 | Betriebsprofile `local`/`lan`/`saas`, Demo nur ausdrücklich, Bindung an `127.0.0.1` für `local`, HTTPS, Einrichtungsassistent, Pflichten im SaaS, Serverschlüssel für TOTP, Zwei-Faktor-Pflicht je Praxis, Aufbewahrung und Export des Zugriffsprotokolls | erledigt |
+| 7 | Kartenzahlung am Terminal mit Stripe, Viva und SumUp, Einrichtung in den Einstellungen, Anrechnung im Bankabgleich | erledigt |
 | später | Entschlüsselung im Client für SaaS (Abschnitt 10), falls SaaS angeboten wird | zurückgestellt |
 
 Phase 3 ist auch ohne Verschlüsselung nutzbar, Phase 4 setzt die Benutzer aus Phase 3 voraus. Jede Phase muss im Modus `none` vollständig funktionieren.

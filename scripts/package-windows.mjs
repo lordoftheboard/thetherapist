@@ -28,7 +28,7 @@ const runtime = ['csv-parse', 'express', 'nodemailer', 'pdfkit', 'qrcode', 'shar
 // Dateien und Ordner der Anwendung, die der Server zur Laufzeit braucht.
 const appEntries = [
   ...readdirSync(root).filter(name => name.endsWith('.js') && name !== 'vite.config.js'),
-  'auth', 'config', 'crypto', 'db', 'dist', 'public/questionnaire'
+  'auth', 'config', 'crypto', 'db', 'dist', 'payments', 'public/questionnaire'
 ];
 
 async function download(url, file){

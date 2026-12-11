@@ -8,6 +8,7 @@ import {registerTariffs,priceSessions,TariffError} from './tariffs.js';
 import {therapyTypes,defaultTherapyType,positionModes} from './tariff-types.js';
 import {isDraftInvoice,invoicedSessionIds,draftSessionIds,isDocumentedSession,sessionDurations,defaultSessionDuration,sessionStart} from './invoice-units.js';
 import {normalizeIban,validIban,registerBanking} from './banking.js';
+import {registerCardPayments,cardPaymentSummary} from './payments/routes.js';
 import {registerPublicQuestionnaires, registerPrivateQuestionnaires} from './questionnaires.js';
 import {openRegistry} from './db/registry.js';
 import {tenantPool,records as recordStore,RevisionConflictError,settings,secrets,patientPhotos,sessionPhotos,anamnesisScans,shipments,smsJobs} from './db/tenant.js';
@@ -416,6 +417,7 @@ registerInvoicePdf(app,{get,setting,set});
 registerFakeMail(app,{get,setting,registry,publicUrl,linksAllowed:profile.downloadLinks});
 registerInvoiceDelivery(app,{get,records});
 registerInvoiceLifecycle(app,{get,save,records,setting,today:berlin});
+registerCardPayments(app,{records,get});
 const googleEnabled = Boolean(publicUrl && process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 const localTessdata=join(base,'tessdata');
 const tessdata=process.env.OCR_TESSDATA_DIR || (existsSync(localTessdata)?localTessdata:undefined);
@@ -443,7 +445,7 @@ app.get('/api/data',(req,res)=>{
     data.anamnesisScans=[];
   }
   const presentation=invoicePresentation(req.db,req.account,setting);
-  data.settings={therapistName:presentation.name,practiceName:presentation.practiceName,ocrEnabled:!!ocrLanguages,googleEnabled:googleEnabled&&!req.account.demo,googleConnected:secrets.has(req.db,'google'),smsEnabled:smsEnabled&&!req.account.demo,smsActive:setting(req.db,'sms')==='on'};
+  data.settings={therapistName:presentation.name,practiceName:presentation.practiceName,ocrEnabled:!!ocrLanguages,googleEnabled:googleEnabled&&!req.account.demo,googleConnected:secrets.has(req.db,'google'),smsEnabled:smsEnabled&&!req.account.demo,smsActive:setting(req.db,'sms')==='on',cardPayment:cardPaymentSummary(req)};
   res.json(data);
 });
 const fields={patients:['name','email','phone','birth','sms','iban','street','postcode','city','country'],appointments:['patient','date','time','title','duration','sms','notes'],findings:['patient','title','date','notes'],invoices:['patient','title','date','amount','status']};

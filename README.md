@@ -130,6 +130,20 @@ Der Server benötigt Netzwerkzugriff auf `oauth2.googleapis.com` und `www.google
 
 Der Hintergrundjob prüft einmal pro Minute geplante Termine innerhalb der kommenden 24 Stunden. Eine SMS enthält Datum und Uhrzeit. Der Status „An Anbieter übergeben“ bestätigt die Annahme durch Twilio. Der Job versucht pro Termin maximal einen Versand. Ein unklarer Status wird angezeigt und erfordert Prüfung beim Anbieter. Für laufende Erinnerungen muss der Server durchgehend laufen.
 
+## Kartenzahlung am Terminal
+
+Unter „Einstellungen“ → „Kartenzahlung“ wird ein Anbieter gewählt:
+
+| Anbieter | Angaben | Terminal |
+|---|---|---|
+| Stripe | geheimer API-Schlüssel (`sk_live_…`, zum Testen `sk_test_…`) | Stripe-Terminal (z. B. WisePOS E, S700), im Stripe-Dashboard registriert |
+| SumUp | API-Schlüssel (`sup_sk_…`) und Händlercode | SumUp Solo, mit dem Konto gekoppelt |
+| Viva | Client-ID und Client-Secret der POS-APIs, Umgebung (Live oder Demo), eine frei wählbare Kassen-ID | Viva-Terminal oder Android-Gerät mit Viva Terminal-App |
+
+„Terminals laden“ fragt die Terminals des Kontos ab. Danach erscheint in jeder ausgestellten, offenen Rechnung „Mit Karte kassieren“. Praxisraum schickt den offenen Betrag an das Terminal und zeigt den Stand an. Nach erfolgreicher Zahlung gilt die Rechnung als bezahlt. Der Server braucht dafür Zugriff auf `api.stripe.com`, `api.sumup.com` bzw. `api.vivapayments.com` und `accounts.vivapayments.com`. Eine öffentliche Adresse ist nicht nötig.
+
+Die Anbindungen sind gegen eine Nachbildung der APIs getestet, noch nicht mit echten Konten und Terminals; für Viva siehe die Hinweise in [`ARCHITEKTUR.md`](ARCHITEKTUR.md), Abschnitt 7. Vor dem Einsatz bitte mit einem Testkonto (Stripe: `sk_test_…` mit einem simulierten Terminal, dem die Karte über die Test-API `present_payment_method` vorgelegt wird; Viva: Demo-Umgebung) eine Zahlung durchspielen. Rückerstattungen laufen über das Portal des Anbieters.
+
 ## Umfang des MVP
 
 Die Rechnungsansicht unterstützt Beträge, Rechnungsnummern, Zahlungsstatus und einfachen Druck. Für rechtskonforme Rechnungen und E-Rechnungen fehlen Pflichtangaben und Exportformate.
