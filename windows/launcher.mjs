@@ -1,16 +1,21 @@
-// Startprogramm für das Windows-Paket. Legt die Ordner im Benutzerprofil
+// Startprogramm für das Windows- und das macOS-Paket. Legt die Ordner im Benutzerprofil
 // fest, liest eine optionale Konfigurationsdatei, startet den Server und
 // öffnet den Browser. Befehle wie "create" oder "reset-password" werden an
 // server.js durchgereicht (Praxisraum.cmd reset-password <benutzer>).
 import {existsSync, mkdirSync, writeFileSync} from 'node:fs';
 import {join, dirname} from 'node:path';
+import {homedir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {execFile} from 'node:child_process';
 import {get as httpGet} from 'node:http';
 import {get as httpsGet} from 'node:https';
 
 const app = dirname(fileURLToPath(import.meta.url));
-const home = join(process.env.LOCALAPPDATA || join(process.env.USERPROFILE || process.cwd(), 'AppData', 'Local'), 'Praxisraum');
+const mac = process.platform === 'darwin';
+// Windows: %LOCALAPPDATA%\Praxisraum, macOS: ~/Library/Application Support/Praxisraum
+const home = mac
+  ? join(homedir(), 'Library', 'Application Support', 'Praxisraum')
+  : join(process.env.LOCALAPPDATA || join(process.env.USERPROFILE || process.cwd(), 'AppData', 'Local'), 'Praxisraum');
 const configFile = join(home, 'praxisraum.env');
 mkdirSync(home, {recursive: true});
 
@@ -24,16 +29,21 @@ if (!existsSync(configFile)) {
     '# PRAXIS_PROFILE=local',
     '# PORT=3000',
     '#',
-    '# Für lan zusätzlich die Adresse und das Zertifikat (siehe PRAXISNETZ.txt):',
+    '# Für lan zusätzlich die Adresse und das Zertifikat (siehe ' + (mac ? 'LIESMICH.txt' : 'PRAXISNETZ.txt') + '):',
     '# PUBLIC_URL=https://praxisserver:3000',
     '# TLS_CERT_FILE=' + join(home, 'Zertifikat', 'zertifikat.pem'),
     '# TLS_KEY_FILE=' + join(home, 'Zertifikat', 'schluessel.pem'),
     '#',
     '# Speicherorte (Standard: dieser Ordner):',
-    '# DATA_DIR=D:\\Praxisraum\\Daten',
-    '# SERVER_KEY_FILE=C:\\Users\\...\\Praxisraum-Schluessel\\server.key',
+    ...(mac ? [
+      '# DATA_DIR=/Users/.../Praxisraum-Daten',
+      '# SERVER_KEY_FILE=/Users/.../Praxisraum-Schluessel/server.key'
+    ] : [
+      '# DATA_DIR=D:\\Praxisraum\\Daten',
+      '# SERVER_KEY_FILE=C:\\Users\\...\\Praxisraum-Schluessel\\server.key'
+    ]),
     ''
-  ].join('\r\n'));
+  ].join(mac ? '\n' : '\r\n'));
 }
 // Werte aus der Umgebung haben Vorrang vor der Datei.
 process.loadEnvFile(configFile);
@@ -50,6 +60,7 @@ const address = local ? 'http://localhost:' + process.env.PORT : process.env.PUB
 const openBrowser = () => {
   if (!address || process.argv.includes('--kein-browser')) return;
   if (process.platform === 'win32') execFile('cmd.exe', ['/c', 'start', '', address], {windowsHide: true});
+  if (mac) execFile('open', [address]);
 };
 // Läuft Praxisraum schon? Mit eigenem Zertifikat spricht der Server HTTPS.
 // Die Abfrage geht nur an diesen Computer und sendet nichts; das Zertifikat

@@ -1,0 +1,71 @@
+Praxisraum {version} für macOS ({arch})
+=========================================
+
+INSTALLIEREN
+  1. Die ZIP-Datei entpacken (Doppelklick) und "Praxisraum" in den Ordner
+     "Programme" ziehen.
+  2. Praxisraum ist (noch) nicht von Apple beglaubigt. macOS blockiert den
+     ersten Start daher mit einer Warnung. Einmalig im Terminal
+     (Programme > Dienstprogramme > Terminal) eingeben:
+
+       xattr -dr com.apple.quarantine /Applications/Praxisraum.app
+
+     Damit gibst du Praxisraum frei. Nur tun, wenn du die Datei aus einer
+     vertrauenswürdigen Quelle hast.
+
+  Benötigt macOS {minimumSystem} oder neuer. Dieses Paket ist für
+  {archText}.
+
+STARTEN
+  Doppelklick auf "Praxisraum" im Ordner Programme (oder über Launchpad
+  bzw. Spotlight). Es öffnet sich ein Terminal-Fenster und danach der
+  Browser mit Praxisraum. Solange das Terminal-Fenster offen ist, läuft
+  Praxisraum. Schließen beendet es.
+  Beim ersten Start richtest du im Browser die Praxis und dein Konto ein.
+
+  Praxisraum ist nur auf diesem Mac erreichbar (http://localhost:3000).
+
+WO LIEGEN DIE DATEN?
+  ~/Library/Application Support/Praxisraum/Daten        Praxisdaten (Datenbanken)
+  ~/Library/Application Support/Praxisraum/Schluessel   Serverschlüssel für die Zwei-Faktor-Anmeldung
+  ~/Library/Application Support/Praxisraum/praxisraum.env  Einstellungen
+
+  Den Ordner öffnest du im Finder mit Gehe zu > Gehe zum Ordner …
+  und der Eingabe ~/Library/Application Support/Praxisraum
+
+SICHERUNG
+  Beende Praxisraum und sichere den Ordner "Daten" regelmäßig auf ein
+  externes Laufwerk. Den Ordner "Schluessel" bitte getrennt davon sichern.
+  Time Machine sichert beide mit; dann sollte das Time-Machine-Laufwerk
+  verschlüsselt sein. Den Wiederherstellungsschlüssel der Verschlüsselung
+  (wird beim Einrichten angezeigt) ausgedruckt und getrennt vom Mac
+  aufbewahren. Zusätzlich FileVault einschalten (Systemeinstellungen >
+  Datenschutz & Sicherheit).
+
+NOTFALL (im Terminal)
+  Passwort vergessen:
+    export PRACTICE_PASSWORD='vorläufiges-Passwort-mit-12-Zeichen'
+    /Applications/Praxisraum.app/Contents/Resources/Praxisraum.command reset-password <benutzername>
+  Zwei-Faktor-Anmeldung zurücksetzen:
+    /Applications/Praxisraum.app/Contents/Resources/Praxisraum.command reset-mfa <benutzername>
+  Bei verschlüsselten Daten ersetzt ein neues Passwort nicht den Zugang zu den
+  Daten: Nach der Anmeldung fragt Praxisraum dann nach dem Wiederherstellungs-
+  schlüssel.
+
+SERVER IM PRAXISNETZ (für Gruppenpraxen)
+  Ein Mac ist der Server, die anderen Arbeitsplätze öffnen Praxisraum im
+  Browser. In praxisraum.env PRAXIS_PROFILE=lan, PUBLIC_URL sowie
+  TLS_CERT_FILE und TLS_KEY_FILE eintragen. Ein Zertifikat für den Namen
+  des Servers im Praxisnetz erstellt man z. B. mit mkcert (Homebrew:
+  brew install mkcert); die Arbeitsplätze müssen dessen Stammzertifikat
+  vertrauen. Beim ersten Start fragt macOS, ob Praxisraum eingehende
+  Verbindungen annehmen darf: erlauben. Der Mac darf im Betrieb nicht in
+  den Ruhezustand gehen. Ausführliche Schritte (für Windows geschrieben,
+  sinngemäß gleich) stehen in der Anleitung zum Windows-Paket.
+
+TEXTERKENNUNG FÜR ANAMNESE-SCANS (optional)
+  Mit Homebrew installieren: brew install tesseract tesseract-lang
+
+DEINSTALLIEREN
+  Praxisraum aus dem Ordner Programme in den Papierkorb legen. Die Daten
+  bleiben in ~/Library/Application Support/Praxisraum erhalten.
