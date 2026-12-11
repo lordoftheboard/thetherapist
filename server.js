@@ -9,6 +9,7 @@ import {therapyTypes,defaultTherapyType,positionModes} from './tariff-types.js';
 import {isDraftInvoice,invoicedSessionIds,draftSessionIds,isDocumentedSession,sessionDurations,defaultSessionDuration,sessionStart} from './invoice-units.js';
 import {normalizeIban,validIban,registerBanking} from './banking.js';
 import {registerCardPayments,cardPaymentSummary} from './payments/routes.js';
+import {registerDocuments} from './documents.js';
 import {registerPublicQuestionnaires, registerPrivateQuestionnaires} from './questionnaires.js';
 import {openRegistry} from './db/registry.js';
 import {tenantPool,records as recordStore,RevisionConflictError,settings,secrets,patientPhotos,sessionPhotos,anamnesisScans,shipments,smsJobs} from './db/tenant.js';
@@ -418,6 +419,7 @@ registerFakeMail(app,{get,setting,registry,publicUrl,linksAllowed:profile.downlo
 registerInvoiceDelivery(app,{get,records});
 registerInvoiceLifecycle(app,{get,save,records,setting,today:berlin});
 registerCardPayments(app,{records,get});
+registerDocuments(app,{records:recordStore,get,today:()=>berlin()});
 const googleEnabled = Boolean(publicUrl && process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 const localTessdata=join(base,'tessdata');
 const tessdata=process.env.OCR_TESSDATA_DIR || (existsSync(localTessdata)?localTessdata:undefined);
@@ -586,7 +588,7 @@ app.delete('/api/records/:type/:id',(req,res)=>{
     if(!entry){req.db.exec('ROLLBACK');return res.sendStatus(404);}
     if(type==='patients'&&recordStore.patientHasHistory(req.db,id)){
       req.db.exec('ROLLBACK');
-      return res.status(409).json({error:'Diese Patientenakte enthält Verlaufseinträge oder Rechnungen und kann nicht gelöscht werden.'});
+      return res.status(409).json({error:'Diese Patientenakte enthält Verlaufseinträge, Rechnungen oder Dokumente und kann nicht gelöscht werden.'});
     }
     if(type==='invoices'&&!isDraftInvoice(entry)){
       req.db.exec('ROLLBACK');
@@ -799,6 +801,7 @@ if(existsSync('dist/index.html')){
 app.use((error,req,res,next)=>{
   if(res.headersSent) return next(error);
   if(error.type==='entity.too.large'&&req.path.startsWith('/api/banking/')) return res.status(413).json({error:'Die CSV-Datei darf höchstens 5 MB groß sein.'});
+  if(error.type==='entity.too.large'&&/^\/api\/(?:patients\/[^/]+|imports\/[^/]+)\/documents$/.test(req.path)) return res.status(413).json({error:'Dateien dürfen höchstens 50 MB groß sein.'});
   if(error.type==='entity.too.large') return res.status(413).json({error:'Die Datei ist zu groß. Scanbilder dürfen bis zu 7 MB groß sein.'});
   if(error instanceof RevisionConflictError) return res.status(409).json({error:error.message});
   if(error.status===423) return res.status(423).json({error:error.message,locked:true});

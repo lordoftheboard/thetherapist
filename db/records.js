@@ -109,7 +109,7 @@ export const records={
   },
   // Verlaufseinträge oder Rechnungen verhindern das Löschen einer Akte.
   patientHasHistory(db,patient){
-    return Boolean(db.prepare('SELECT 1 FROM findings WHERE patient=? UNION ALL SELECT 1 FROM invoices WHERE patient=? LIMIT 1').get(patient,patient));
+    return Boolean(db.prepare('SELECT 1 FROM findings WHERE patient=? UNION ALL SELECT 1 FROM invoices WHERE patient=? UNION ALL SELECT 1 FROM patient_documents WHERE patient=? LIMIT 1').get(patient,patient,patient));
   },
   // Löscht einen Datensatz samt abhängiger Daten. Abhängige Tabellen mit
   // Fremdschlüssel werden von SQLite mitgelöscht (ON DELETE CASCADE).
