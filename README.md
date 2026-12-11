@@ -144,6 +144,23 @@ Unter „Einstellungen“ → „Kartenzahlung“ wird ein Anbieter gewählt:
 
 Die Anbindungen sind gegen eine Nachbildung der APIs getestet, noch nicht mit echten Konten und Terminals; für Viva siehe die Hinweise in [`ARCHITEKTUR.md`](ARCHITEKTUR.md), Abschnitt 7. Vor dem Einsatz bitte mit einem Testkonto (Stripe: `sk_test_…` mit einem simulierten Terminal, dem die Karte über die Test-API `present_payment_method` vorgelegt wird; Viva: Demo-Umgebung) eine Zahlung durchspielen. Rückerstattungen laufen über das Portal des Anbieters.
 
+## Dokumente und Import von Patientenordnern
+
+In jeder Patientenakte gibt es den Bereich „Dokumente“ für beliebige Dateien (Befunde, Bilder, Word-Dateien …). Bilder und PDFs öffnen sich im Browser, andere Dateien werden heruntergeladen.
+
+Bestehende Unterlagen lassen sich unter „Einstellungen“ → „Patientenordner importieren“ übernehmen. Gewählt wird ein lokaler Ordner mit einem Unterordner je Patient:
+
+```
+Patienten/
+  Anna Huber/
+    Therapieverlauf.docx
+    Röntgen.pdf
+  Huber, Josef (1951)/
+    Fotos/Knie.jpg
+```
+
+Der Ordnername ist der Name des Patienten, normalerweise „Vorname Nachname“; „Nachname, Vorname“, „Nachname Vorname“, Anreden und ein Geburtsdatum werden erkannt. Vorhandene Akten werden zugeordnet, fehlende angelegt. Alle Dateien werden unverändert als Dokumente übernommen, nichts wird ausgelesen. Vor dem Import zeigt eine Vorschau Zuordnung und Dateien; danach lässt sich jeder Import rückgängig machen. Ordner aus iCloud Drive oder Google Drive bitte vorher vollständig auf den Rechner laden („Jetzt laden“ bzw. „Offline verfügbar“). Google Docs müssen als Word-Datei heruntergeladen werden, die `.gdoc`-Verknüpfungen enthalten keinen Text. Details in [`ARCHITEKTUR.md`](ARCHITEKTUR.md), Abschnitt 4.
+
 ## Umfang des MVP
 
 Die Rechnungsansicht unterstützt Beträge, Rechnungsnummern, Zahlungsstatus und einfachen Druck. Für rechtskonforme Rechnungen und E-Rechnungen fehlen Pflichtangaben und Exportformate.

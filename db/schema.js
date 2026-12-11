@@ -66,7 +66,12 @@ export const tenantColumns={
   downloads:{id:S,invoice:S,mail:S,filename:S,pdf:T,protected:S,created:S,expires:S,max_downloads:S,downloads:S},
   mail_delivery:{id:S,sender:G,mode:S,state:S},
   // message ist die Meldung des Anbieters (z. B. „Karte abgelehnt“).
-  card_payments:{id:S,invoice:S,provider:S,external:S,details:S,cents:S,status:S,message:G,created:S,finished:S,user:S}
+  card_payments:{id:S,invoice:S,provider:S,external:S,details:S,cents:S,status:S,message:G,created:S,finished:S,user:S},
+
+  // Dateien in der Patientenakte (z. B. aus dem Import von Patientenordnern).
+  patient_documents:{id:S,patient:S,name:X,mime:S,size:S,modified:S,created:S,import:S,sha256:X,bytes:X},
+  imports:{id:S,created:S,user:S,user_name:G,undone:S},
+  import_patients:{import:S,patient:S}
 };
 
 // Zeilenschlüssel der Tabellen mit sensiblen Spalten. Er geht als Kontext in
@@ -76,7 +81,8 @@ export const rowKeys={
   invoice_positions:['invoice','position'],invoice_documents:['id'],
   photos:['patient'],session_photos:['id'],anamnesis_scans:['photo'],
   secrets:['name'],inbox:['id'],patient_secrets:['patient'],questionnaire_responses:['id'],
-  bank_bookings:['account','fingerprint','occurrence'],sent_mail:['id']
+  bank_bookings:['account','fingerprint','occurrence'],sent_mail:['id'],
+  patient_documents:['id']
 };
 
 export const registryColumns={

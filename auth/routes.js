@@ -41,6 +41,11 @@ const rules=[
   ['*',/^\/card-payments\/[^/]+$/,'billing'],
   ['GET',/^\/invoices\/export\.csv$/,'billing'],
   ['*',/^\/patients\/[^/]+\/pdf-password$/,'billing'],
+  // Dokumente in der Akte enthalten oft Befunde und Verlauf: klinisch.
+  ['*',/^\/patients\/[^/]+\/documents$/,'clinical'],
+  ['*',/^\/documents\/[^/]+$/,'clinical'],
+  // Der Import legt Patienten an und schreibt Akten: nur die Praxisleitung.
+  ['*',/^\/imports(?:\/[^/]+(?:\/(?:patients|documents))?)?$/,'settings'],
   ['*',/^\/mail\//,'billing'],
   ['GET',/^\/google\/busy$/,'patients'],
   ['*',/^\/google(?:\/(?:connect|callback))?$/,'settings'],

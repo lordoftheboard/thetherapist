@@ -429,5 +429,43 @@ export const tenantMigrations=[
         CREATE UNIQUE INDEX card_payments_running ON card_payments(invoice) WHERE status IN ('starting','pending');
       `);
     }
+  },
+  {
+    version:7,
+    name:'Dokumente in der Patientenakte und Import aus Ordnern',
+    up(db){
+      db.exec(`
+        -- Importläufe aus einem Ordner, damit sich ein Lauf rückgängig machen lässt.
+        CREATE TABLE imports (
+          id TEXT PRIMARY KEY,
+          created INTEGER NOT NULL,
+          user TEXT,
+          user_name TEXT,
+          undone INTEGER
+        );
+        -- Beliebige Dateien zu einem Patienten. name, bytes und sha256 sind
+        -- sensibel; sha256 erkennt beim erneuten Import doppelte Dateien.
+        CREATE TABLE patient_documents (
+          id TEXT PRIMARY KEY,
+          patient TEXT NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          mime TEXT NOT NULL,
+          size INTEGER NOT NULL,
+          modified TEXT,
+          created INTEGER NOT NULL,
+          import TEXT REFERENCES imports(id) ON DELETE SET NULL,
+          sha256 TEXT NOT NULL,
+          bytes BLOB NOT NULL
+        );
+        CREATE INDEX patient_documents_patient ON patient_documents(patient);
+        CREATE INDEX patient_documents_import ON patient_documents(import);
+        -- Vom Import neu angelegte Patienten.
+        CREATE TABLE import_patients (
+          import TEXT NOT NULL REFERENCES imports(id) ON DELETE CASCADE,
+          patient TEXT NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+          PRIMARY KEY(import,patient)
+        );
+      `);
+    }
   }
 ];

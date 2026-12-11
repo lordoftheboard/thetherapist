@@ -93,7 +93,7 @@ Jede Spalte wird in [`db/schema.js`](db/schema.js) einer Klasse zugeordnet. [`te
 |---|---|---|
 | **Struktur** | IDs, Fremdschlüssel, Zeitstempel, Status, Revisionen, Rechnungsnummern | Klartext, nötig für Integrität, Sortierung und Sperren |
 | **Allgemein** | Einstellungen ohne Geheimnisse, Fragebogenvorlagen, Tarife, Praxisanschrift | Klartext |
-| **Sensibel** | Patientenstammdaten, Verlauf, Befunde, Fotos, Scans, OCR-Text, Fragebogenantworten, Unterschriften, Rechnungsinhalte, Rechnungsdokumente, Mailtexte, Bankbuchungstexte, IBAN, OAuth-Tokens | Verschlüsselungsformat aus Abschnitt 5 |
+| **Sensibel** | Patientenstammdaten, Verlauf, Befunde, Fotos, Dokumente, Scans, OCR-Text, Fragebogenantworten, Unterschriften, Rechnungsinhalte, Rechnungsdokumente, Mailtexte, Bankbuchungstexte, IBAN, OAuth-Tokens | Verschlüsselungsformat aus Abschnitt 5 |
 | **Versand** | Rufnummern in SMS-Versandaufträgen | Klartext, damit der Versand ohne entsperrte Praxis läuft (Abschnitt 5) |
 | **Token** | Rechnungsdateien hinter Download-Links | immer verschlüsselt, mit einem Schlüssel aus dem Link selbst (Abschnitt 7) |
 
@@ -109,6 +109,18 @@ Leicht zu übersehen sind:
 Patienten, Termine, Verlaufseinträge und Rechnungen haben eine **Revision**, die bei jeder Änderung steigt. Schickt der Client die Revision mit, auf der seine Änderung beruht, speichert der Server nur, wenn der Datensatz seitdem unverändert ist, sonst antwortet er mit 409. Das Frontend schickt die Revision bereits mit, weil seine Formulare den gelesenen Datensatz übernehmen. Das verhindert, dass sich mehrere Benutzer gegenseitig überschreiben, und ist später die Grundlage für die Synchronisierung.
 
 **Aufbau seit Migration 2.** Die frühere Sammeltabelle `records` (eine JSON-Spalte für alles) ist aufgelöst in `patients`, `appointments`, `findings`, `invoices`, `invoice_sessions` und `invoice_positions`. Abhängige Daten (Fotos, SMS-Status, Fragebögen, Einladungen, Rechnungsdokumente) verweisen per Fremdschlüssel darauf und werden beim Löschen mitgelöscht. Beträge stehen in Cent. Die API liefert weiterhin dieselben Objekte wie zuvor, die Zuordnung liegt in [`db/entities.js`](db/entities.js). Felder aus Altbeständen ohne eigene Spalte bleiben in der Spalte `legacy` erhalten. Die Umstellung bricht ohne Änderungen ab, wenn sie verwaiste Datensätze findet, etwa einen Termin ohne Patient.
+
+### Dokumente und Import von Patientenordnern
+
+**Umgesetzt (Phase 8).** Jede Akte hat einen Bereich „Dokumente“ für beliebige Dateien: Bilder, PDF, Word, Pages und alles andere. Code: [`documents.js`](documents.js) (Routen), [`db/documents.js`](db/documents.js) (Speicher), [`patient-import.js`](patient-import.js) (Namenserkennung, von Server und Oberfläche genutzt), [`src/documents.jsx`](src/documents.jsx).
+
+- **Speicherung.** `patient_documents` enthält Dateiname, Inhalt und SHA-256 als sensible Spalten (im Modus `aead` verschlüsselt). Typ, Größe, Änderungsdatum der Datei und Importlauf sind Strukturdaten. Eine Datei darf höchstens 50 MB groß sein. Liegt dieselbe Datei (gleiche Prüfsumme) schon beim Patienten, wird sie nicht noch einmal gespeichert.
+- **Ausliefern.** Im Browser angezeigt werden nur JPEG, PNG, GIF, WebP und PDF, und nur, wenn der Inhalt zum Typ passt. Alles andere wird als `application/octet-stream` heruntergeladen, damit eine hochgeladene HTML- oder SVG-Datei nie als Seite von Praxisraum läuft.
+- **Berechtigung.** Dokumente gelten als klinische Inhalte (`clinical`): Behandelnde und Praxisleitung sehen sie, die Verwaltung nicht. Eine Akte mit Dokumenten lässt sich wie eine mit Verlauf oder Rechnungen nicht löschen.
+- **Import.** Unter „Einstellungen“ → „Patientenordner importieren“ (Berechtigung `settings`, also nur Praxisleitung) wählt man einen lokalen Ordner mit einem Unterordner je Patient. Ordner aus iCloud Drive, Google Drive für den Desktop oder OneDrive werden ebenso gewählt; eine direkte Anbindung der Cloud-Dienste gibt es bewusst nicht (iCloud hat keine offizielle Schnittstelle, Google verlangt für den Lesezugriff auf Drive eine Prüfung der App). Der Browser liest die Dateien, zeigt eine Vorschau und lädt dann jede Datei einzeln hoch. Inhalte werden nicht ausgelesen. So funktioniert der Import in allen Profilen und mit entsperrter Verschlüsselung.
+- **Namen.** Der Normalfall ist „Vorname Nachname“. [`patient-import.js`](patient-import.js) erkennt außerdem „Nachname, Vorname“, „Nachname Vorname“ (über eine Liste häufiger Vornamen oder einen groß geschriebenen Nachnamen), Anreden und Titel sowie ein Geburtsdatum oder -jahr im Ordnernamen. Vorhandene Akten werden ohne Rücksicht auf Reihenfolge, Groß- und Kleinschreibung, Akzente und Umschreibungen (ue für ü) gefunden; bei mehreren Treffern entscheidet das Geburtsdatum oder die Praxisleitung in der Vorschau. Unsichere Fälle sind dort markiert und lassen sich korrigieren.
+- **Übersprungen** werden Dateien direkt im gewählten Ordner, Systemdateien (`.DS_Store`, `Thumbs.db`, `desktop.ini`), temporäre Office-Dateien, nicht heruntergeladene iCloud-Platzhalter (`.name.icloud`), Google-Docs-Verknüpfungen (`.gdoc`) ohne Inhalt, leere und zu große Dateien. Die Vorschau und der Bericht listen sie auf.
+- **Rückgängig.** Jeder Lauf steht in `imports`, die von ihm angelegten Patienten in `import_patients`. Rückgängig entfernt die Dateien des Laufs und die neu angelegten Patienten, außer bei denen inzwischen etwas anderes erfasst wurde.
 
 ## 5. Verschlüsselung auf Feldebene
 
@@ -290,6 +302,7 @@ Ein ungeschützter Anhang ist in keinem Profil möglich; der Server schützt jed
 | 5 | Rechnungs-PDFs mit AES-256 (Revision 6), Kennwort je Patient, Download-Link mit eigenem Schlüssel aus dem Token, CSV-Export | erledigt |
 | 6 | Betriebsprofile `local`/`lan`/`saas`, Demo nur ausdrücklich, Bindung an `127.0.0.1` für `local`, HTTPS, Einrichtungsassistent, Pflichten im SaaS, Serverschlüssel für TOTP, Zwei-Faktor-Pflicht je Praxis, Aufbewahrung und Export des Zugriffsprotokolls | erledigt |
 | 7 | Kartenzahlung am Terminal mit Stripe, Viva und SumUp, Einrichtung in den Einstellungen, Anrechnung im Bankabgleich | erledigt |
+| 8 | Dokumente in der Patientenakte, Import von Patientenordnern mit Namenserkennung, Vorschau und Rückgängig (Migration 7) | erledigt |
 | später | Entschlüsselung im Client für SaaS (Abschnitt 10), falls SaaS angeboten wird | zurückgestellt |
 
 Phase 3 ist auch ohne Verschlüsselung nutzbar, Phase 4 setzt die Benutzer aus Phase 3 voraus. Jede Phase muss im Modus `none` vollständig funktionieren.
