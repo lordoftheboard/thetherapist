@@ -638,3 +638,5 @@ main section.panel + section.panel:not(.settingsGrid > *) { margin-top: 16px; }
 .patientImport > .folderPicker { margin: 0 16px 16px; }
 .patientImport > .importPreview, .patientImport > .importProgress, .patientImport > .importReport, .patientImport > .importHistory { margin: 0; padding: 12px 16px 16px; border-top: 1px solid var(--border); }
 .documentName a { font-size: 14px; }
+.invoiceNumbering { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+.invoiceNumbering h3 { margin: 0; font-size: 15px; }

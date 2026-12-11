@@ -4,7 +4,7 @@ import PDFDocument from 'pdfkit';
 import sharp from 'sharp';
 import {normalizeIban,validIban} from './banking.js';
 import {invoicePositions} from './tariff-types.js';
-import {invoiceDocuments} from './db/billing.js';
+import {invoiceDocuments,invoiceNumbering,formatInvoiceNumber} from './db/billing.js';
 import {protectedPdfOptions,upgradeToR6} from './crypto/pdf.js';
 
 const settingsKey='invoice-presentation';
@@ -47,6 +47,25 @@ export function registerInvoicePdf(app,{get,setting,set}){
       practiceAddress:practiceAddress.trim(),signature:images[0]===undefined?current.signature:images[0],logo:images[1]===undefined?current.logo:images[1]};
     set(req.db,settingsKey,JSON.stringify(updated));
     res.json(summary(updated));
+  });
+  // Nächste Rechnungsnummer im laufenden Jahr, z. B. beim Umstieg aus einem
+  // anderen Programm. Kleiner als eine schon vergebene Nummer geht nicht.
+  const numberingView=(db,year,adjusted=false)=>{
+    const next=invoiceNumbering.next(db,year);
+    const used=invoiceNumbering.used(db,year);
+    return {year,next,nextNumber:formatInvoiceNumber(year,next),lastIssued:used?formatInvoiceNumber(year,used):null,adjusted};
+  };
+  const currentYear=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(new Date()).slice(0,4);
+  app.get('/api/invoice-numbering',(req,res)=>res.json(numberingView(req.db,currentYear())));
+  app.put('/api/invoice-numbering',(req,res)=>{
+    const next=Number(req.body?.next);
+    if(!Number.isSafeInteger(next)||next<1||next>999999)return res.status(400).json({error:'Bitte eine ganze Zahl zwischen 1 und 999999 eingeben.'});
+    const year=currentYear();
+    req.db.exec('BEGIN IMMEDIATE');
+    let effective;
+    try{effective=invoiceNumbering.setNext(req.db,year,next);req.db.exec('COMMIT');}
+    catch(error){req.db.exec('ROLLBACK');throw error;}
+    res.json(numberingView(req.db,year,effective!==next));
   });
   app.get('/api/invoice-settings/:asset',(req,res,next)=>{
     const {asset}=req.params;
