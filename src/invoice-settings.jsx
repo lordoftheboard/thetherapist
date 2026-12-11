@@ -66,5 +66,41 @@ export function InvoiceSettings({api,onSaved}){
       <div className="sectionActions"><button className="primary" disabled={working}>Rechnungseinstellungen speichern</button></div>
       {saved&&<p role="status">Rechnungseinstellungen gespeichert.</p>}
     </form>}
+    <InvoiceNumbering api={api}/>
   </section>;
+}
+
+// Startnummer für Rechnungen im laufenden Jahr, z. B. beim Umstieg aus einem
+// anderen Programm. Ist die Nummer schon vergeben, gilt die nächste freie.
+function InvoiceNumbering({api}){
+  const [state,setState]=useState(null), [value,setValue]=useState(''), [working,setWorking]=useState(false);
+  const [error,setError]=useState(''), [message,setMessage]=useState('');
+  useEffect(()=>{
+    api('invoice-numbering').then(result=>{setState(result);setValue(String(result.next));}).catch(cause=>setError(cause.message));
+  },[api]);
+  if(!state&&!error)return null;
+  return <form className="recordForm invoiceNumbering" aria-label="Rechnungsnummern" onSubmit={async event=>{
+    event.preventDefault();
+    setWorking(true);setError('');setMessage('');
+    try{
+      const result=await api('invoice-numbering','PUT',{next:Number(value)});
+      setState(result);setValue(String(result.next));
+      setMessage(result.adjusted
+        ?'Diese Nummer ist bereits vergeben. Die nächste Rechnung bekommt die nächste freie Nummer '+result.nextNumber+'.'
+        :'Gespeichert. Die nächste Rechnung bekommt die Nummer '+result.nextNumber+'.');
+    }catch(cause){setError(cause.message);}
+    finally{setWorking(false);}
+  }}>
+    <h3>Rechnungsnummern</h3>
+    {state&&<p className="hint">Rechnungsnummern laufen je Kalenderjahr fortlaufend (RE-{state.year}-0001, RE-{state.year}-0002 …). Wenn du von einem anderen Programm umsteigst, trag hier die nächste Nummer für {state.year} ein. Ist sie schon vergeben, beginnt Praxisraum mit der nächsten freien.
+      {state.lastIssued?' Zuletzt in Praxisraum vergeben: '+state.lastIssued+'.':''}</p>}
+    {error&&<p className="error" role="alert">{error}</p>}
+    {state&&<>
+      <label>Nächste Rechnungsnummer {state.year}<input type="number" inputMode="numeric" min={1} max={999999} step={1} required value={value}
+        onChange={event=>{setValue(event.target.value);setMessage('');}}/></label>
+      <p className="hint">Nächste Rechnung: <b>RE-{state.year}-{String(Math.max(1,Math.trunc(Number(value))||1)).padStart(4,'0')}</b></p>
+      <div className="sectionActions"><button className="outline" disabled={working||String(state.next)===value}>Startnummer speichern</button></div>
+      {message&&<p role="status">{message}</p>}
+    </>}
+  </form>;
 }

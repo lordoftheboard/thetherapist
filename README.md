@@ -165,6 +165,8 @@ Der Ordnername ist der Name des Patienten, normalerweise „Vorname Nachname“;
 
 Die Rechnungsansicht unterstützt Beträge, Rechnungsnummern, Zahlungsstatus und einfachen Druck. Für rechtskonforme Rechnungen und E-Rechnungen fehlen Pflichtangaben und Exportformate.
 
+Rechnungsnummern laufen je Kalenderjahr fortlaufend (`RE-2026-0001`, `RE-2026-0002` …) und werden erst beim Ausstellen vergeben. Beim Umstieg aus einem anderen Programm lässt sich unter **Einstellungen → Rechnungseinstellungen → Rechnungsnummern** die nächste Nummer des laufenden Jahres festlegen. Ist sie schon vergeben, beginnt Praxisraum mit der nächsten freien Nummer. Solange die Nummern noch frei sind, lässt sich eine zu hoch eingetragene Startnummer wieder senken.
+
 Getrennte SQLite-Dateien trennen die Praxisdaten auf Datenbankebene. Die Anwendung und ihr Dateisystem werden gemeinsam betrieben. Vor Nutzung mit echten Gesundheitsdaten sind unter anderem Rollen und MFA, geschützte Backups mit Wiederherstellungstests, Protokollierung von Zugriffen, Verschlüsselung gespeicherter Daten und OAuth-Tokens, ein Löschkonzept sowie die Datenschutzprüfung der Betriebsumgebung und Auftragsverarbeiter erforderlich. Praxisübergreifende Provisionierung und Abrechnung erfolgen in diesem MVP außerhalb der App.
 
 ## Anamnese-Scans und Schrifterkennung

@@ -36,6 +36,8 @@ const rules=[
   ['*',/^\/banking\//,'billing'],
   ['GET',/^\/invoice-settings(?:\/[^/]+)?$/,'billing'],
   ['POST',/^\/invoice-settings$/,'settings'],
+  ['GET',/^\/invoice-numbering$/,'billing'],
+  ['PUT',/^\/invoice-numbering$/,'settings'],
   ['*',/^\/invoices\/[^/]+\/(?:pdf|email|issue|cancel|credit|card-payments?)$/,'billing'],
   ['*',/^\/card-payments\/(?:settings|readers)$/,'settings'],
   ['*',/^\/card-payments\/[^/]+$/,'billing'],
