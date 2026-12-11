@@ -6,6 +6,7 @@ import {InvoicePreview} from './invoice-preview.jsx';
 import {InvoiceSettings} from './invoice-settings.jsx';
 import {CardPaymentSettings,CardPayment} from './card-payments.jsx';
 import {PatientDocuments,PatientImport} from './documents.jsx';
+import {patientNumberLabel} from '../payment-qr.js';
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Download, ClipboardPen, SwitchCamera, MessagesSquare, ClipboardList, Lightbulb, Landmark, Activity, ArrowRight, Bell, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, LayoutDashboard, LogOut, Mail, Menu, Plus, Receipt, Search, Settings, Users, X, MoveUpRight, CircleHelp, PanelTop, Upload, Tags, Trash2, UserCog, KeyRound} from 'lucide-react';
@@ -471,7 +472,7 @@ function App(){
   }
   const actionLabels={home:'Neuer Termin',calendar:'Neuer Termin',patients:'Patient hinzufügen',findings:'Befund erstellen',invoices:'Rechnung erstellen'};
   const actionType=['home','calendar'].includes(page)?'appointments':page;
-  const searchResults=data.patients.filter(p=>p.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const searchResults=data.patients.filter(p=>p.name.toLowerCase().includes(query.trim().toLowerCase())||(query.trim().length>1&&patientNumberLabel(p.number).toLowerCase()===query.trim().toLowerCase()));
   if(!ready)return <div className="loading"><Brand/><p>Praxis wird geladen …</p></div>;
   if(!account&&server.setup)return <SetupScreen api={api} setup={server.setup} profile={server.profile} Brand={Brand} RecoveryKey={RecoveryKey} onDone={()=>{rememberSignOut(false);return load(false);}}/>;
   if(!account)return <div className="loading"><Brand/><form className="panel login" onSubmit={e=>{e.preventDefault();const values=Object.fromEntries(new FormData(e.currentTarget));perform(async()=>{try{await api('login','POST',values);}catch(cause){if(cause.result?.mfaRequired)setMfaStep(true);throw cause;}setMfaStep(false);rememberSignOut(false);await load(false);});}}><h1>{server.practice?server.practice.name:'Praxis anmelden'}</h1>{server.practice&&<p>Anmelden</p>}{!server.singlePractice&&<label>Praxiskennung<input name="slug" required autoComplete="organization"/></label>}<label>Benutzername<input name="user" required autoComplete="username"/></label><label>Passwort<input type="password" name="password" required autoComplete="current-password"/></label>{mfaStep&&<label>Code aus der Authenticator-App<input name="code" required autoFocus inputMode="numeric" autoComplete="one-time-code"/></label>}{error&&<p className="error">{error}</p>}<button className="primary" disabled={working}>Anmelden</button>{demoAvailable&&<button type="button" className="outline" disabled={working} onClick={()=>perform(async()=>{rememberSignOut(false);await load(true);})}>Demo öffnen</button>}</form></div>;
@@ -669,7 +670,7 @@ function PatientPage({clinical,patient,protocolAppointment,data,refresh,edit,boo
     <section className="panel patientSummary">
       <div className="patientSummaryHead">
         {profilePhotoUrl?<button type="button" className="profilePhotoTrigger" aria-label="Profilfoto ansehen" onClick={event=>openPhoto(event,'profile')}><Avatar name={patient.name} photo={profilePhotoUrl}/></button>:<Avatar name={patient.name}/>}
-        <div><h1>{patient.name}</h1><p>Aufgenommen am {short(patient.date)}</p></div>
+        <div><h1>{patient.name}</h1><p>{patient.number?'Patientennummer '+patientNumberLabel(patient.number)+' · ':''}Aufgenommen am {short(patient.date)}</p></div>
         <button className="outline" onClick={()=>edit('patients',patient)}>Stammdaten bearbeiten</button>
         {canDeletePatient(data,patient.id)&&<button type="button" className="outline danger" disabled={working} onClick={()=>removePatient(patient)}><Trash2 size={16}/> Patient löschen</button>}
       </div>

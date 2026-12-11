@@ -5,8 +5,8 @@ import {invoicePresentation} from './invoice-pdf.js';
 import {nextInvoiceNumber as nextNumber,invoiceDocuments} from './db/billing.js';
 
 function snapshot(db,invoice,patient,account,setting){
-  const {name,street,postcode,city,country}=patient;
-  const presentation={patient:{name,street,postcode,city,country},practice:account.name,settings:invoicePresentation(db,account,setting)};
+  const {name,street,postcode,city,country,number}=patient;
+  const presentation={patient:{name,street,postcode,city,country,number},practice:account.name,settings:invoicePresentation(db,account,setting)};
   invoiceDocuments.add(db,invoice.id,presentation);
 }
 

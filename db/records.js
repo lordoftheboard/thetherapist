@@ -84,10 +84,12 @@ export const records={
   save(db,type,data,{expectedRevision}={}){
     const entity=entityFor(type);
     const columns=entity.fields.map(([,column])=>column);
-    const values=sealColumns(db,entity.table,[data.id],[...columns,'legacy'],[...writeFields(entity.fields,data),legacyFields(entity,data)]);
     return savepoint(db,()=>{
-      const current=db.prepare(`SELECT revision FROM ${entity.table} WHERE id=?`).get(data.id);
+      const current=db.prepare(`SELECT revision${type==='patients'?',number':''} FROM ${entity.table} WHERE id=?`).get(data.id);
       if(expectedRevision!==undefined&&current?.revision!==expectedRevision)throw new RevisionConflictError();
+      // Patientennummer: beim Anlegen die nächste freie, danach unverändert.
+      if(type==='patients')data.number=current?.number??db.prepare('SELECT COALESCE(MAX(number),0)+1 AS next FROM patients').get().next;
+      const values=sealColumns(db,entity.table,[data.id],[...columns,'legacy'],[...writeFields(entity.fields,data),legacyFields(entity,data)]);
       if(current){
         db.prepare(`UPDATE ${entity.table} SET ${columns.map(column=>column+'=?').join(',')},legacy=?,revision=revision+1 WHERE id=?`)
           .run(...values,data.id);

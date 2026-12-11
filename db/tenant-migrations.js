@@ -467,5 +467,19 @@ export const tenantMigrations=[
         );
       `);
     }
+  },
+  {
+    version:8,
+    name:'Patientennummern',
+    up(db){
+      db.exec(`
+        -- Fortlaufende Patientennummer, z. B. für die Zahlungsreferenz auf
+        -- Rechnungen. Bestehende Patienten werden nach Aufnahmedatum nummeriert.
+        ALTER TABLE patients ADD COLUMN number INTEGER;
+        WITH ordered AS (SELECT id,ROW_NUMBER() OVER (ORDER BY date,rowid) AS n FROM patients)
+          UPDATE patients SET number=(SELECT n FROM ordered WHERE ordered.id=patients.id);
+        CREATE UNIQUE INDEX patients_number ON patients(number);
+      `);
+    }
   }
 ];
