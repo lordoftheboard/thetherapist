@@ -174,7 +174,7 @@ app.use('/api',(req,res,next)=>{
     const configured=publicUrl && new URL(publicUrl).origin;
     if((configured && origin && configured!==origin) ||
        (req.headers['sec-fetch-site']==='cross-site' && (!configured || configured!==origin))){
-      return res.status(403).json({error:'Öffne Praxisraum über den direkten Vorschau-Link.'});
+      return res.status(403).json({error:configured?'Öffne Praxisraum über '+configured+'.':'Öffne Praxisraum über den direkten Vorschau-Link.'});
     }
   }
   next();

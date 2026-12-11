@@ -95,7 +95,8 @@ writeFileSync(join(stage, 'Praxisraum.cmd'), crlf([
   '"%~dp0node\\node.exe" "%~dp0app\\launcher.mjs" %*',
   'if errorlevel 1 pause'
 ]));
-writeFileSync(join(stage, 'LIESMICH.txt'), crlf(readFileSync(join(root, 'windows', 'LIESMICH.txt'), 'utf8').replaceAll('{version}', pkg.version).split(/\r?\n/)));
+for (const name of ['LIESMICH.txt', 'PRAXISNETZ.txt'])
+  writeFileSync(join(stage, name), crlf(readFileSync(join(root, 'windows', name), 'utf8').replaceAll('{version}', pkg.version).split(/\r?\n/)));
 
 const size = dir => readdirSync(dir, {recursive: true}).reduce((sum, name) => { const stat = statSync(join(dir, name)); return sum + (stat.isFile() ? stat.size : 0); }, 0);
 console.log('Paketordner: ' + (size(stage) / 1048576).toFixed(0) + ' MB');

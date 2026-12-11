@@ -1,0 +1,163 @@
+Praxisraum im Praxisnetz einrichten
+===================================
+
+Ein Computer in der Praxis ist der Server. Die anderen Arbeitsplätze öffnen
+Praxisraum im Browser und brauchen keine Installation. Die Verbindung ist mit
+TLS verschlüsselt (https://), damit niemand im Netz Passwörter oder
+Patientendaten mitlesen kann. Dafür braucht der Server ein Zertifikat, dem die
+Browser der Arbeitsplätze vertrauen.
+
+Diese Anleitung verwendet als Beispiel den Computernamen "praxisserver" und
+die IP-Adresse 192.168.1.20. Setze überall deine eigenen Werte ein.
+
+  1. Server vorbereiten
+  2. Zertifikat erstellen (Weg A, B oder C)
+  3. praxisraum.env ausfüllen und Praxisraum starten
+  4. Arbeitsplätze einrichten
+  5. Praxis einrichten
+
+
+1. SERVER VORBEREITEN
+---------------------
+  - Praxisraum auf dem Server installieren. Beim Installieren "Beim Anmelden
+    an Windows starten" ankreuzen.
+  - Den Computernamen notieren: Einstellungen > System > Info > Gerätename.
+  - Dem Server eine feste IP-Adresse geben, am einfachsten im Router als feste
+    Zuweisung (DHCP-Reservierung).
+  - Das Praxisnetz muss in Windows als "Privates Netzwerk" eingestellt sein
+    (Einstellungen > Netzwerk und Internet > Eigenschaften).
+  - Den Port in der Windows-Firewall freigeben. Eingabeaufforderung als
+    Administrator öffnen und eingeben (eine Zeile):
+      netsh advfirewall firewall add rule name="Praxisraum" dir=in action=allow protocol=TCP localport=3000 profile=private
+  - Energieoptionen so einstellen, dass der Server während der Praxiszeiten
+    nicht in den Energiesparmodus geht.
+
+
+2. ZERTIFIKAT ERSTELLEN
+-----------------------
+
+Weg A: eigene Praxis-Zertifizierungsstelle mit mkcert (empfohlen)
+
+  mkcert erstellt eine Zertifizierungsstelle (CA), die nur deiner Praxis
+  gehört, und damit das Zertifikat des Servers. Jeder Arbeitsplatz vertraut
+  dieser CA einmalig (Schritt 4).
+
+  a) mkcert für Windows herunterladen:
+       https://github.com/FiloSottile/mkcert/releases
+     Die Datei mkcert-v…-windows-amd64.exe in mkcert.exe umbenennen und in den
+     Ordner %LOCALAPPDATA%\Praxisraum\Zertifikat legen (Ordner anlegen).
+
+  b) Im Explorer in diesen Ordner wechseln, in die Adresszeile cmd eingeben
+     und Enter drücken. Im schwarzen Fenster eingeben:
+       mkcert -install
+       mkcert -cert-file zertifikat.pem -key-file schluessel.pem praxisserver praxisserver.local
+     "mkcert -install" trägt die Praxis-CA auf dem Server ein. Windows fragt
+     dabei einmal nach einer Bestätigung.
+     mkcert zeigt am Ende das Ablaufdatum an (gut zwei Jahre). Trag es dir in
+     den Kalender ein.
+
+  c) Den Ordner der CA anzeigen:
+       mkcert -CAROOT
+     Darin liegen zwei Dateien:
+       rootCA.pem      wird an die Arbeitsplätze verteilt (Schritt 4)
+       rootCA-key.pem  NIEMALS weitergeben oder auf andere Computer kopieren.
+                       Wer diese Datei hat, kann Zertifikate ausstellen, denen
+                       alle Praxis-PCs vertrauen. Sie bleibt auf dem Server.
+
+  Erneuern vor dem Ablaufdatum: den zweiten Befehl aus b) im selben Ordner
+  noch einmal ausführen und Praxisraum neu starten. An den Arbeitsplätzen ist
+  nichts zu tun. Ist der Server ersetzt oder rootCA-key.pem verloren, beginnst
+  du wieder bei a) und verteilst die neue rootCA.pem.
+
+Weg B: Zertifikat für eine eigene Domain (für die IT-Betreuung)
+
+  Hat die Praxis eine Domain, z. B. praxis-muster.at, kann die IT-Betreuung
+  für einen Namen wie praxisraum.praxis-muster.at ein Zertifikat von
+  Let's Encrypt holen (DNS-Prüfung, unter Windows z. B. mit win-acme). Der Name
+  muss im Praxisnetz auf den Server zeigen (Router oder interner DNS-Server).
+  Vorteil: An den Arbeitsplätzen ist nichts zu installieren.
+  Zertifikat und privaten Schlüssel als PEM-Dateien ablegen. Die Zertifikate
+  gelten nur wenige Monate: Die Erneuerung automatisieren und danach
+  Praxisraum neu starten.
+
+Weg C: vorgeschalteter Webserver
+
+  Ein Webserver wie Caddy oder nginx auf dem Server übernimmt TLS und leitet
+  an Praxisraum weiter. In praxisraum.env dann keine TLS-Dateien eintragen:
+  Praxisraum lauscht so nur auf 127.0.0.1, also nur für den Webserver.
+  PUBLIC_URL ist die Adresse des Webservers. In der Firewall dessen Port
+  freigeben statt 3000.
+
+
+3. PRAXISRAUM.ENV AUSFÜLLEN
+---------------------------
+  Startmenü > Praxisraum > Einstellungen und Daten. Die Datei praxisraum.env
+  mit dem Editor öffnen. Bei diesen Zeilen das # am Anfang entfernen und die
+  Werte anpassen (Weg A):
+
+    PRAXIS_PROFILE=lan
+    PUBLIC_URL=https://praxisserver:3000
+    TLS_CERT_FILE=…\Praxisraum\Zertifikat\zertifikat.pem
+    TLS_KEY_FILE=…\Praxisraum\Zertifikat\schluessel.pem
+
+  Die vollständigen Pfade stehen schon in der Vorlage. Der Name in PUBLIC_URL
+  muss einer der Namen sein, für die das Zertifikat ausgestellt ist.
+
+  Praxisraum beenden (Fenster schließen) und neu starten. Im Fenster steht
+  dann "Praxisraum bereit (Profil lan, https://…)" und darüber ein
+  Einrichtungscode, den du in Schritt 5 brauchst. Fehlt eine Datei oder passt
+  etwas nicht, steht der Grund im Fenster.
+
+
+4. ARBEITSPLÄTZE EINRICHTEN
+---------------------------
+  a) Nur bei Weg A: rootCA.pem auf den Arbeitsplatz kopieren, z. B. mit einem
+     USB-Stick, und in rootCA.crt umbenennen. Eingabeaufforderung im selben
+     Ordner öffnen und eingeben:
+       certutil -user -addstore Root rootCA.crt
+     Windows fragt nach einer Bestätigung. Das gilt für den angemeldeten
+     Benutzer. Für alle Benutzer des Computers stattdessen als Administrator:
+       certutil -addstore -f Root rootCA.crt
+     Edge und Chrome verwenden diese Zertifikate. Firefox übernimmt sie in
+     aktuellen Versionen ebenfalls. Falls nicht: about:config öffnen und
+     security.enterprise_roots.enabled auf true setzen.
+
+  b) Prüfen, ob der Name gefunden wird:
+       ping praxisserver
+     Kommt keine Antwort, als Administrator mit dem Editor die Datei
+     C:\Windows\System32\drivers\etc\hosts öffnen und diese Zeile anhängen:
+       192.168.1.20   praxisserver
+     Besser für viele Geräte: den Namen einmal im Router eintragen.
+
+  c) Im Browser https://praxisserver:3000 öffnen. Neben der Adresse darf keine
+     Warnung stehen. Die Seite als Favorit oder Desktopverknüpfung speichern.
+
+  WICHTIG: Immer genau die Adresse aus PUBLIC_URL verwenden. Über die
+  IP-Adresse oder einen anderen Namen lehnt Praxisraum die Anmeldung ab.
+
+
+5. PRAXIS EINRICHTEN
+--------------------
+  Die Adresse an einem Arbeitsplatz oder am Server öffnen. Der Assistent fragt
+  nach dem Einrichtungscode aus dem Praxisraum-Fenster am Server. Danach legst
+  du unter "Benutzer & Rollen" die Konten für das Team an.
+  Empfohlen: die Verschlüsselung einschalten und unter "Benutzer & Rollen" >
+  "Anmeldung und Protokoll" die Zwei-Faktor-Anmeldung für alle verpflichtend
+  machen.
+
+
+WENN ES NICHT KLAPPT
+--------------------
+  Browser meldet "Verbindung ist nicht sicher" (NET::ERR_CERT_AUTHORITY_INVALID)
+    Die Praxis-CA fehlt auf diesem Arbeitsplatz: Schritt 4 a).
+  NET::ERR_CERT_COMMON_NAME_INVALID
+    Die Adresse passt nicht zum Zertifikat. Die Adresse aus PUBLIC_URL
+    verwenden oder das Zertifikat mit diesem Namen neu erstellen (2 b).
+  NET::ERR_CERT_DATE_INVALID
+    Das Zertifikat ist abgelaufen: erneuern (Ende von Weg A).
+  Seite lädt gar nicht
+    Läuft Praxisraum am Server? Ist der Port in der Firewall freigegeben und
+    das Netzwerk als "Privat" eingestellt? Antwortet "ping praxisserver"?
+  Meldung "Öffne Praxisraum über https://…"
+    Die Adresse im Browser weicht von PUBLIC_URL ab (z. B. IP-Adresse).
+    Die genannte Adresse verwenden.

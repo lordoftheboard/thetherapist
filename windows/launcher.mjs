@@ -1,11 +1,13 @@
 // Startprogramm für das Windows-Paket. Legt die Ordner im Benutzerprofil
 // fest, liest eine optionale Konfigurationsdatei, startet den Server und
 // öffnet den Browser. Befehle wie "create" oder "reset-password" werden an
-// server.js durchgereicht (Praxisraum.cmd reset-password <praxis> <benutzer>).
+// server.js durchgereicht (Praxisraum.cmd reset-password <benutzer>).
 import {existsSync, mkdirSync, writeFileSync} from 'node:fs';
 import {join, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFile} from 'node:child_process';
+import {get as httpGet} from 'node:http';
+import {get as httpsGet} from 'node:https';
 
 const app = dirname(fileURLToPath(import.meta.url));
 const home = join(process.env.LOCALAPPDATA || join(process.env.USERPROFILE || process.cwd(), 'AppData', 'Local'), 'Praxisraum');
@@ -22,10 +24,10 @@ if (!existsSync(configFile)) {
     '# PRAXIS_PROFILE=local',
     '# PORT=3000',
     '#',
-    '# Für lan zusätzlich die Adresse und das Zertifikat:',
-    '# PUBLIC_URL=https://praxis.lan',
-    '# TLS_CERT_FILE=C:\\Praxisraum\\zertifikat.pem',
-    '# TLS_KEY_FILE=C:\\Praxisraum\\schluessel.pem',
+    '# Für lan zusätzlich die Adresse und das Zertifikat (siehe PRAXISNETZ.txt):',
+    '# PUBLIC_URL=https://praxisserver:3000',
+    '# TLS_CERT_FILE=' + join(home, 'Zertifikat', 'zertifikat.pem'),
+    '# TLS_KEY_FILE=' + join(home, 'Zertifikat', 'schluessel.pem'),
     '#',
     '# Speicherorte (Standard: dieser Ordner):',
     '# DATA_DIR=D:\\Praxisraum\\Daten',
@@ -49,11 +51,16 @@ const openBrowser = () => {
   if (!address || process.argv.includes('--kein-browser')) return;
   if (process.platform === 'win32') execFile('cmd.exe', ['/c', 'start', '', address], {windowsHide: true});
 };
-const running = async () => {
-  if (!local) return false;
-  try { return (await fetch('http://127.0.0.1:' + process.env.PORT + '/api/session', {signal: AbortSignal.timeout(1500)})).ok; }
-  catch { return false; }
-};
+// Läuft Praxisraum schon? Mit eigenem Zertifikat spricht der Server HTTPS.
+// Die Abfrage geht nur an diesen Computer und sendet nichts; das Zertifikat
+// muss dafür nicht auf 127.0.0.1 ausgestellt sein.
+const running = () => new Promise(done => {
+  const get = process.env.TLS_CERT_FILE ? httpsGet : httpGet;
+  const request = get({host: '127.0.0.1', port: process.env.PORT, path: '/api/session', timeout: 1500, rejectUnauthorized: false},
+    response => { response.resume(); done(response.statusCode === 200); });
+  request.on('timeout', () => request.destroy());
+  request.on('error', () => done(false));
+});
 
 process.chdir(app);
 if (!command && await running()) {
@@ -73,7 +80,7 @@ if (!command && await running()) {
         await new Promise(done => setTimeout(done, 500));
       }
     };
-    if (local) waitForServer();
+    waitForServer();
   }
   await import('./server.js');
 }

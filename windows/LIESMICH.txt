@@ -34,10 +34,9 @@ NOTFALL (Eingabeaufforderung im Installationsordner)
   schlüssel.
 
 SERVER IM PRAXISNETZ (für Gruppenpraxen)
-  In praxisraum.env PRAXIS_PROFILE=lan, PUBLIC_URL und das TLS-Zertifikat
-  eintragen (Vorlage steht in der Datei). Beim ersten Start steht im
-  Praxisraum-Fenster ein Einrichtungscode, den der Assistent abfragt.
-  In der Windows-Firewall den Port (Standard 3000) für das Praxisnetz freigeben.
+  Ein Computer ist der Server, die anderen Arbeitsplätze öffnen Praxisraum im
+  Browser. Die Schritt-für-Schritt-Anleitung mit Zertifikat, Firewall und
+  Einrichtung der Arbeitsplätze steht in PRAXISNETZ.txt im Installationsordner.
 
 TEXTERKENNUNG FÜR ANAMNESE-SCANS (optional)
   Tesseract OCR mit den Sprachen Deutsch und Englisch installieren und den
