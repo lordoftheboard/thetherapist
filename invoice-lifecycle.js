@@ -2,25 +2,12 @@ import {randomUUID} from 'node:crypto';
 import {isDraftInvoice,isIssuedInvoice,invoicedSessionIds,isDocumentedSession} from './invoice-units.js';
 import {priceSessions,TariffError} from './tariffs.js';
 import {invoicePresentation} from './invoice-pdf.js';
-
-export const invoiceLifecycleSchema=`
-  CREATE TABLE IF NOT EXISTS invoice_sequences (year TEXT PRIMARY KEY, last INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS invoice_documents (id TEXT PRIMARY KEY, presentation TEXT NOT NULL);
-`;
-
-function nextNumber(db,date){
-  const year=date.slice(0,4);
-  const {last}=db.prepare(`INSERT INTO invoice_sequences (year,last)
-    SELECT ?,COALESCE(MAX(CAST(substr(json_extract(body,'$.number'),9) AS INTEGER)),0)+1
-    FROM records WHERE type='invoices' AND json_extract(body,'$.number') GLOB ?
-    ON CONFLICT(year) DO UPDATE SET last=invoice_sequences.last+1 RETURNING last`).get(year,'RE-'+year+'-[0-9]*');
-  return 'RE-'+year+'-'+String(last).padStart(4,'0');
-}
+import {nextInvoiceNumber as nextNumber,invoiceDocuments} from './db/billing.js';
 
 function snapshot(db,invoice,patient,account,setting){
   const {name,street,postcode,city,country}=patient;
   const presentation={patient:{name,street,postcode,city,country},practice:account.name,settings:invoicePresentation(db,account,setting)};
-  db.prepare('INSERT OR IGNORE INTO invoice_documents VALUES (?,?)').run(invoice.id,JSON.stringify(presentation));
+  invoiceDocuments.add(db,invoice.id,presentation);
 }
 
 export function snapshotLegacyInvoices(req,{get,records,setting,set}){
@@ -66,7 +53,6 @@ export function registerInvoiceLifecycle(app,{get,save,records,setting,today}){
         if(!patient)throw new InvoiceActionError('Die Patientenakte ist nicht mehr verfügbar.');
         result={...current,date,amount,status:'Offen',number:nextNumber(db,date)};
         if(priced)result.positions=priced.positions;
-        snapshot(db,result,patient,req.account,setting);
       }else{
         if(!isIssuedInvoice(current))throw new InvoiceActionError('Diese Aktion ist nur für ausgestellte, aktive Belege verfügbar.');
         const activeCredit=invoices.some(item=>item.creditFor===id&&isIssuedInvoice(item));
@@ -86,10 +72,12 @@ export function registerInvoiceLifecycle(app,{get,save,records,setting,today}){
           const positions=current.positions?.map(unit=>({...unit,priceCents:-unit.priceCents,houseCents:-unit.houseCents}));
           result={id:randomUUID(),patient:current.patient,date,title:current.title,amount:-current.amount,
             status:'Offen',sessionIds:[],positionMode:current.positionMode,positions,number:nextNumber(db,date),creditFor:id,referenceNumber:current.number};
-          snapshot(db,result,patient,req.account,setting);
         }
       }
       save(db,'invoices',result);
+      // Ausgestellte Belege erhalten ihr eingefrorenes Dokument erst nach dem
+      // Speichern, weil es per Fremdschlüssel auf die Rechnung verweist.
+      if(action!=='cancel')snapshot(db,result,patient,req.account,setting);
       db.exec('COMMIT');
       return res.json(result);
     }catch(error){

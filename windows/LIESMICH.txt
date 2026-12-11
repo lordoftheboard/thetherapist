@@ -1,0 +1,46 @@
+Praxisraum {version} für Windows
+================================
+
+STARTEN
+  Doppelklick auf "Praxisraum" (Startmenü, Desktop oder Praxisraum.cmd).
+  Es öffnet sich ein Fenster und danach der Browser mit Praxisraum.
+  Solange das Fenster offen ist, läuft Praxisraum. Schließen beendet es.
+  Beim ersten Start richtest du im Browser die Praxis und dein Konto ein.
+
+  Praxisraum ist nur auf diesem Computer erreichbar (http://localhost:3000).
+
+WO LIEGEN DIE DATEN?
+  %LOCALAPPDATA%\Praxisraum\Daten        Praxisdaten (Datenbanken)
+  %LOCALAPPDATA%\Praxisraum\Schluessel   Serverschlüssel für die Zwei-Faktor-Anmeldung
+  %LOCALAPPDATA%\Praxisraum\praxisraum.env  Einstellungen
+
+  Den Ordner öffnest du über Startmenü > Praxisraum > Einstellungen und Daten.
+
+SICHERUNG
+  Beende Praxisraum und sichere den Ordner "Daten" regelmäßig auf ein
+  externes Laufwerk. Den Ordner "Schluessel" bitte getrennt davon sichern.
+  Den Wiederherstellungsschlüssel der Verschlüsselung (wird beim Einrichten
+  angezeigt) ausgedruckt und getrennt vom Computer aufbewahren.
+  Zusätzlich die BitLocker-Laufwerksverschlüsselung von Windows einschalten.
+
+NOTFALL (Eingabeaufforderung im Installationsordner)
+  Passwort vergessen:
+    set PRACTICE_PASSWORD=vorläufiges-Passwort-mit-12-Zeichen
+    Praxisraum.cmd reset-password <benutzername>
+  Zwei-Faktor-Anmeldung zurücksetzen:
+    Praxisraum.cmd reset-mfa <benutzername>
+  Bei verschlüsselten Daten ersetzt ein neues Passwort nicht den Zugang zu den
+  Daten: Nach der Anmeldung fragt Praxisraum dann nach dem Wiederherstellungs-
+  schlüssel.
+
+SERVER IM PRAXISNETZ (für Gruppenpraxen)
+  Ein Computer ist der Server, die anderen Arbeitsplätze öffnen Praxisraum im
+  Browser. Die Schritt-für-Schritt-Anleitung mit Zertifikat, Firewall und
+  Einrichtung der Arbeitsplätze steht in PRAXISNETZ.txt im Installationsordner.
+
+TEXTERKENNUNG FÜR ANAMNESE-SCANS (optional)
+  Tesseract OCR mit den Sprachen Deutsch und Englisch installieren und den
+  Ordner von tesseract.exe in die PATH-Variable aufnehmen.
+
+DEINSTALLIEREN
+  Über Windows-Einstellungen > Apps. Die Daten bleiben erhalten.

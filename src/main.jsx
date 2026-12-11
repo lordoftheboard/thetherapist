@@ -1,12 +1,12 @@
 import {allowedRecipients} from '../mail-policy.js';
-import {MailComposer,SentMail} from './fake-mail.jsx';
+import {MailComposer,SentMail,PatientPdfPassword,PublicDownload} from './fake-mail.jsx';
 import {BillingScheduleSettings,UnbilledServices} from './billing-schedule.jsx';
 import {appointmentsWithoutProtocol} from '../appointment-documentation.js';
 import {InvoicePreview} from './invoice-preview.jsx';
 import {InvoiceSettings} from './invoice-settings.jsx';
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ClipboardPen, SwitchCamera, MessagesSquare, ClipboardList, Lightbulb, Landmark, Activity, ArrowRight, Bell, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, LayoutDashboard, LogOut, Mail, Menu, Plus, Receipt, Search, Settings, Users, X, MoveUpRight, CircleHelp, PanelTop, Upload, Tags, Trash2} from 'lucide-react';
+import {Download, ClipboardPen, SwitchCamera, MessagesSquare, ClipboardList, Lightbulb, Landmark, Activity, ArrowRight, Bell, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, LayoutDashboard, LogOut, Mail, Menu, Plus, Receipt, Search, Settings, Users, X, MoveUpRight, CircleHelp, PanelTop, Upload, Tags, Trash2, UserCog, KeyRound} from 'lucide-react';
 import '@fontsource/inter/latin-400.css';
 import '@fontsource/inter/latin-500.css';
 import '@fontsource/inter/latin-600.css';
@@ -20,8 +20,13 @@ import {BankSettings, OutstandingCard, PatientBalance, PatientPayments, PaymentR
 import {defaultTherapyType,therapyTypes,positionModes} from '../tariff-types.js';
 import {TariffSettings,InvoicePositionTable,InvoiceQuote} from './tariffs.jsx';
 import {QuestionnaireBuilder,PatientQuestionnaires,PublicQuestionnaire} from './questionnaire.jsx';
+import {AccountPage,PasswordChangeScreen,UsersPage,MfaRequiredScreen,SetupScreen} from './users.jsx';
+import {UnlockScreen,RecoveryKey} from './encryption.jsx';
 
-const nav=[['home','Übersicht',LayoutDashboard],['calendar','Kalender',CalendarDays],['patients','Patienten',Users],['findings','Befunde',FileText],['invoices','Rechnungen',Receipt],['receipts','Zahlungseingänge',Landmark],['reminders','Erinnerungen',Bell],['questionnaire','Anamnese-Fragebogen',ClipboardPen],['tariffs','Tarifverwaltung',Tags],['mail','Mail-Ausgang',Mail],['settings','Einstellungen',Settings]];
+const nav=[['home','Übersicht',LayoutDashboard],['calendar','Kalender',CalendarDays],['patients','Patienten',Users],['findings','Befunde',FileText],['invoices','Rechnungen',Receipt],['receipts','Zahlungseingänge',Landmark],['reminders','Erinnerungen',Bell],['questionnaire','Anamnese-Fragebogen',ClipboardPen],['tariffs','Tarifverwaltung',Tags],['mail','Mail-Ausgang',Mail],['settings','Einstellungen',Settings],['users','Benutzer & Rollen',UserCog],['account','Mein Konto',KeyRound]];
+// Welche Berechtigung eine Seite braucht; die Prüfung selbst macht der Server.
+const pagePermissions={calendar:'patients',patients:'patients',reminders:'patients',findings:'clinical',invoices:'billing',receipts:'billing',mail:'billing',questionnaire:'settings',tariffs:'settings',settings:'settings',users:'users'};
+const allowedPage=(account,id)=>!pagePermissions[id]||Boolean(account?.permissions?.includes(pagePermissions[id]));
 const patientUrl=id=>'#patients/'+id;
 const canDeletePatient=(data,id)=>![...data.findings,...data.invoices].some(item=>item.patient===id);
 const currentRoute=()=>location.hash.slice(1);
@@ -52,7 +57,11 @@ async function api(url,method='GET',body,headers={}){
   const binary=body instanceof Blob;
   const res=await fetch('/api/'+url,{method,headers:{...headers,...(body?{'Content-Type':binary?body.type:'application/json'}:{})},body:binary?body:body?JSON.stringify(body):undefined});
   const result=await res.json().catch(()=>({}));
-  if(!res.ok) throw Error(result.error||'Die Anfrage ist fehlgeschlagen.');
+  // Gesperrte Praxis (z. B. nach einem Neustart des Servers): Entsperren anzeigen.
+  if(res.status===423) window.dispatchEvent(new Event('praxis-locked'));
+  // Zwei-Faktor-Pflicht wurde eingeschaltet: Einrichtung anzeigen.
+  if(res.status===403&&result.mfaSetup) window.dispatchEvent(new Event('praxis-mfa-setup'));
+  if(!res.ok) throw Object.assign(Error(result.error||'Die Anfrage ist fehlgeschlagen.'),{status:res.status,result});
   return result;
 }
 function Avatar({name,color='purple',photo}){
@@ -290,9 +299,12 @@ function App(){
   const [section,patientId,patientView,appointmentId]=route.split('/');
   const protocolAppointment=patientView==='protokoll'?data.appointments.find(item=>item.id===appointmentId&&item.patient===patientId&&!item.cancelled):undefined;
   const [outstanding,setOutstanding]=useState(null), [outstandingError,setOutstandingError]=useState('');
-  const page=nav.some(([id])=>id===section)?section:'home';
+  const [mfaStep,setMfaStep]=useState(false);
+  const [server,setServer]=useState({});
+  const page=nav.some(([id])=>id===section)&&allowedPage(account,section)?section:'home';
+  const visibleNav=nav.filter(([id])=>allowedPage(account,id));
   useEffect(()=>{
-    if(page!=='home'||!account)return;
+    if(page!=='home'||!account||account.mustChangePassword||account.locked||account.mfaSetupRequired)return;
     let active=true;
     setOutstandingError('');
     api('banking/outstanding').then(items=>{if(active)setOutstanding(items);}).catch(cause=>{if(active)setOutstandingError(cause.message);});
@@ -319,13 +331,14 @@ function App(){
   async function load(autoDemo){
     let result=await api('session');
     setDemoAvailable(result.demoAvailable);
+    setServer({profile:result.profile,singlePractice:result.singlePractice,practice:result.practice,setup:result.setup});
     if(!result.account&&result.demoAvailable&&autoDemo){
       await api('demo','POST',{});
       result=await api('session');
       if(!result.account) throw Error('Die Demo-Sitzung wurde nicht gespeichert. Öffne den direkten Vorschau-Link in einem eigenen Tab und erlaube Cookies für diese Seite.');
     }
     setAccount(result.account);
-    if(result.account) await refresh();
+    if(result.account&&!result.account.mustChangePassword&&!result.account.locked&&!result.account.mfaSetupRequired) await refresh();
     setReady(true);
   }
   useEffect(()=>{
@@ -338,6 +351,13 @@ function App(){
     window.addEventListener('keydown',key);
     return ()=>window.removeEventListener('keydown',key);
   },[account]);
+  useEffect(()=>{
+    const locked=()=>setAccount(previous=>previous&&{...previous,locked:true});
+    const mfa=()=>setAccount(previous=>previous&&{...previous,mfaSetupRequired:true});
+    window.addEventListener('praxis-locked',locked);
+    window.addEventListener('praxis-mfa-setup',mfa);
+    return ()=>{window.removeEventListener('praxis-locked',locked);window.removeEventListener('praxis-mfa-setup',mfa);};
+  },[]);
   useEffect(()=>{if(!toast)return;const id=setTimeout(()=>setToast(''),4000);return ()=>clearTimeout(id);},[toast]);
   const patient=id=>data.patients.find(p=>p.id===id);
   const practiceName=data.settings.practiceName||account?.name;
@@ -451,7 +471,11 @@ function App(){
   const actionType=['home','calendar'].includes(page)?'appointments':page;
   const searchResults=data.patients.filter(p=>p.name.toLowerCase().includes(query.trim().toLowerCase()));
   if(!ready)return <div className="loading"><Brand/><p>Praxis wird geladen …</p></div>;
-  if(!account)return <div className="loading"><Brand/><form className="panel login" onSubmit={e=>{e.preventDefault();const values=Object.fromEntries(new FormData(e.currentTarget));perform(async()=>{await api('login','POST',values);rememberSignOut(false);await load(false);});}}><h1>Praxis anmelden</h1><label>Praxiskennung<input name="slug" required autoComplete="organization"/></label><label>Benutzername<input name="user" required autoComplete="username"/></label><label>Passwort<input type="password" name="password" required autoComplete="current-password"/></label>{error&&<p className="error">{error}</p>}<button className="primary" disabled={working}>Anmelden</button>{demoAvailable&&<button type="button" className="outline" disabled={working} onClick={()=>perform(async()=>{rememberSignOut(false);await load(true);})}>Demo öffnen</button>}</form></div>;
+  if(!account&&server.setup)return <SetupScreen api={api} setup={server.setup} profile={server.profile} Brand={Brand} RecoveryKey={RecoveryKey} onDone={()=>{rememberSignOut(false);return load(false);}}/>;
+  if(!account)return <div className="loading"><Brand/><form className="panel login" onSubmit={e=>{e.preventDefault();const values=Object.fromEntries(new FormData(e.currentTarget));perform(async()=>{try{await api('login','POST',values);}catch(cause){if(cause.result?.mfaRequired)setMfaStep(true);throw cause;}setMfaStep(false);rememberSignOut(false);await load(false);});}}><h1>{server.practice?server.practice.name:'Praxis anmelden'}</h1>{server.practice&&<p>Anmelden</p>}{!server.singlePractice&&<label>Praxiskennung<input name="slug" required autoComplete="organization"/></label>}<label>Benutzername<input name="user" required autoComplete="username"/></label><label>Passwort<input type="password" name="password" required autoComplete="current-password"/></label>{mfaStep&&<label>Code aus der Authenticator-App<input name="code" required autoFocus inputMode="numeric" autoComplete="one-time-code"/></label>}{error&&<p className="error">{error}</p>}<button className="primary" disabled={working}>Anmelden</button>{demoAvailable&&<button type="button" className="outline" disabled={working} onClick={()=>perform(async()=>{rememberSignOut(false);await load(true);})}>Demo öffnen</button>}</form></div>;
+  if(account.mustChangePassword)return <PasswordChangeScreen api={api} account={account} Brand={Brand} onChanged={()=>load(false)} onLogout={logout}/>;
+  if(account.mfaSetupRequired)return <MfaRequiredScreen api={api} account={account} Brand={Brand} onChanged={()=>load(false)} onLogout={logout}/>;
+  if(account.locked)return <UnlockScreen api={api} account={account} Brand={Brand} onUnlocked={()=>load(false)} onLogout={logout}/>;
   const calendar=<Calendar key={page} appointments={data.appointments} patients={data.patients} onEdit={a=>edit('appointments',a)} onAdd={(date,time)=>edit('appointments',{date,time})} google={data.settings.googleConnected} onError={notify}/>;
   const activePatient=page==='patients'&&patientId?patient(patientId):null;
   const invoice=modal?.invoice;
@@ -463,15 +487,15 @@ function App(){
     <aside className={'sidebar '+(menu?'visible':'')}>
       <Brand/>
       <div className="workspace"><span className="workspaceIcon"><PanelTop size={18}/></span><div><b>{practiceName}</b><small>{account.demo?'Demo-Praxis':'Arbeitsbereich'}</small></div></div>
-      <nav aria-label="Hauptnavigation"><small className="navLabel">ARBEITSBEREICH</small>{nav.filter(([id])=>!['findings','questionnaire','tariffs','mail','settings'].includes(id)).map(([id,label,Icon])=><button key={id} className={page===id?'active':''} aria-current={page===id?'page':undefined} onClick={()=>navigate(id)}><Icon size={19}/>{label}{id===page&&<span className="navDot"/>}</button>)}
+      <nav aria-label="Hauptnavigation"><small className="navLabel">ARBEITSBEREICH</small>{visibleNav.filter(([id])=>!['findings','questionnaire','tariffs','mail','settings','users','account'].includes(id)).map(([id,label,Icon])=><button key={id} className={page===id?'active':''} aria-current={page===id?'page':undefined} onClick={()=>navigate(id)}><Icon size={19}/>{label}{id===page&&<span className="navDot"/>}</button>)}
       <small className="navLabel second">VERWALTUNG</small>
-      {nav.filter(([id])=>['questionnaire','tariffs','mail','settings'].includes(id)).map(([id,label,Icon])=><button key={id} className={page===id?'active':''} aria-current={page===id?'page':undefined} onClick={()=>navigate(id)}><Icon size={19}/>{label}</button>)}</nav>
-      <div className="sidebarBottom"><button className="help" onClick={()=>setModal({help:true})}><CircleHelp size={18}/> Hilfe & Informationen</button><button className="profile" aria-expanded={profile} onClick={()=>setProfile(!profile)}><Avatar name={therapistName} color="pink"/><span><b>{therapistName}</b><small>Praxisleitung</small></span><ChevronDown size={16}/></button>{profile&&<button className="logout outline" onClick={logout}><LogOut size={16}/> Abmelden</button>}</div>
+      {visibleNav.filter(([id])=>['questionnaire','tariffs','mail','settings','users'].includes(id)).map(([id,label,Icon])=><button key={id} className={page===id?'active':''} aria-current={page===id?'page':undefined} onClick={()=>navigate(id)}><Icon size={19}/>{label}</button>)}</nav>
+      <div className="sidebarBottom"><button className="help" onClick={()=>setModal({help:true})}><CircleHelp size={18}/> Hilfe & Informationen</button><button className="profile" aria-expanded={profile} onClick={()=>setProfile(!profile)}><Avatar name={therapistName} color="pink"/><span><b>{therapistName}</b><small>{account.roleLabel}</small></span><ChevronDown size={16}/></button>{profile&&<div className="profileMenu"><button className="outline" onClick={()=>navigate('account')}><KeyRound size={16}/> Mein Konto</button><button className="outline" onClick={logout}><LogOut size={16}/> Abmelden</button></div>}</div>
     </aside>
     <div className="appMain">
       <header className="topbar"><div className="crumb"><button className="iconBtn menuToggle" aria-label="Menü öffnen" onClick={()=>setMenu(true)}><Menu size={22}/></button><span>Praxis</span><ChevronRight size={14}/><b>{nav.find(item=>item[0]===page)?.[1]}</b></div><div className="topActions"><button className="searchButton" aria-label="Patienten suchen" onClick={()=>{setQuery('');setSearch(true);}}><Search size={17}/><span>Suche …</span><kbd>⌘ K</kbd></button><button className="iconBtn bell" aria-label="Erinnerungen öffnen" onClick={()=>navigate('reminders')}><Bell size={20}/><i/></button></div></header>
       <main>
-        {page==='receipts'?<PaymentReceipts api={api} Dialog={Dialog} patients={data.patients}/>:page==='mail'?<SentMail api={api} Dialog={Dialog}/>:page==='tariffs'?<TariffSettings api={api} today={today}/>:page==='questionnaire'?<QuestionnaireBuilder api={api}/>:page==='patients'&&patientId&&patientView==='zahlungen'?<PatientPayments key={patientId} api={api} patientId={patientId} revision={data.invoices} openInvoice={item=>setModal({invoice:{...item,displayStatus:invoicePaymentStatus(item,item)}})}/>:page==='patients'&&patientId?<PatientPage key={protocolAppointment?protocolAppointment.id:patientId} protocolAppointment={protocolAppointment} patient={activePatient} data={data} refresh={refresh} edit={edit} bookAppointment={id=>{setError('');setModal({booking:id});}} openInvoice={item=>setModal({invoice:item})}
+        {page==='account'?<AccountPage api={api} account={account} onChanged={()=>load(false)}/>:page==='users'?<UsersPage api={api} Dialog={Dialog} account={account} notify={notify}/>:page==='receipts'?<PaymentReceipts api={api} Dialog={Dialog} patients={data.patients}/>:page==='mail'?<SentMail api={api} Dialog={Dialog}/>:page==='tariffs'?<TariffSettings api={api} today={today}/>:page==='questionnaire'?<QuestionnaireBuilder api={api}/>:page==='patients'&&patientId&&patientView==='zahlungen'?<PatientPayments key={patientId} api={api} patientId={patientId} revision={data.invoices} openInvoice={item=>setModal({invoice:{...item,displayStatus:invoicePaymentStatus(item,item)}})}/>:page==='patients'&&patientId?<PatientPage clinical={account.permissions.includes('clinical')} key={protocolAppointment?protocolAppointment.id:patientId} protocolAppointment={protocolAppointment} patient={activePatient} data={data} refresh={refresh} edit={edit} bookAppointment={id=>{setError('');setModal({booking:id});}} openInvoice={item=>setModal({invoice:item})}
           saveEntry={savePatientEntry} removePatient={confirmPatientDeletion}
           removeEntry={item=>{setError('');setModal({confirm:{type:item.type,id:item.id,title:item.kind==='session'?'Sitzung vom '+short(item.date):item.title}});}}
           removeSessionPhoto={id=>perform(async()=>{await api('session-photos/'+id,'DELETE');await refresh();},()=>notify('Foto entfernt.'))}
@@ -491,7 +515,7 @@ function App(){
           <div className="pageHead"><div><h1>{nav.find(item=>item[0]===page)?.[1]}</h1><p>{{calendar:'Plane die Termine deiner Praxis.',patients:'Verwalte Patientenakten und Kontaktdaten.',findings:'Dokumentiere Befunde und Therapieverläufe.',invoices:'Behalte Rechnungen und Zahlungen im Blick.',reminders:'Verwalte SMS-Erinnerungen für geplante Termine.',settings:'Verwalte Integrationen für deine Praxis.'}[page]}</p></div>{actionLabels[page]&&<button className="primary" onClick={()=>edit(actionType)}><Plus size={18}/>{actionLabels[page]}</button>}</div>
           {page==='calendar'&&calendar}
           {page==='patients'&&<section className="panel tablePanel"><div className="panelHead"><h2>Alle Patienten <span className="count">{data.patients.length}</span></h2><label className="filter"><Search size={17}/><input aria-label="Patienten filtern" placeholder="Patienten filtern" value={query} onChange={e=>setQuery(e.target.value)}/></label></div><div className="tableScroll"><table><thead><tr><th>Name</th><th>E-Mail</th><th>Telefon</th><th>Aufgenommen am</th><th aria-label="Aktion"/></tr></thead><tbody>{searchResults.map((p,i)=><tr key={p.id}><td><a className="personLink" href={patientUrl(p.id)}><Avatar name={p.name} color={colors[i%colors.length]} photo={p.photo?'/api/photo/'+p.id:undefined}/>{p.name}</a></td><td>{p.email||'—'}</td><td>{p.phone||'—'}</td><td>{short(p.date)}</td><td><a className="iconBtn" aria-label={'Akte öffnen: '+p.name} href={patientUrl(p.id)}><ChevronRight size={18}/></a></td></tr>)}</tbody></table></div>{!searchResults.length&&<p className="empty">Keine Patienten gefunden.</p>}</section>}
-          {['findings','invoices'].includes(page)&&<section className="panel tablePanel"><div className="panelHead"><h2>{page==='invoices'?'Alle Rechnungen':'Alle Befunde'} <span className="count">{data[page].length}</span></h2></div><div className="tableScroll"><table><thead><tr><th>{page==='invoices'?'Rechnung':'Befund'}</th><th>Patient</th><th>Datum</th>{page==='invoices'&&<><th>Betrag</th><th>Status</th></>}<th aria-label="Aktion"/></tr></thead><tbody>{[...data[page]].sort(page==='invoices'?compareInvoicesDescending:(a,b)=>order(b,a)).map(item=><tr key={item.id}><td><button className="personLink" onClick={()=>page==='invoices'?setModal({invoice:item}):edit(page,item)}>{page==='invoices'&&!isDraftInvoice(item)?(item.creditFor?'Gutschrift ':'')+item.number+' · ':''}{item.title}</button></td><td><a className="patientLink" href={patientUrl(item.patient)}>{patient(item.patient)?.name}</a></td><td>{short(item.date)}</td>{page==='invoices'&&<><td>{money(item.amount)}</td><td><Status value={invoiceState(item)}/></td></>}<td><button className="iconBtn" aria-label={page==='invoices'?'Rechnung öffnen':'Bearbeiten'} onClick={()=>page==='invoices'?setModal({invoice:item}):edit(page,item)}><ChevronRight size={18}/></button></td></tr>)}</tbody></table></div>{!data[page].length&&<p className="empty">Es wurden noch keine Einträge angelegt.</p>}</section>}
+          {['findings','invoices'].includes(page)&&<section className="panel tablePanel"><div className="panelHead"><h2>{page==='invoices'?'Alle Rechnungen':'Alle Befunde'} <span className="count">{data[page].length}</span></h2>{page==='invoices'&&<a className="outline small" href="/api/invoices/export.csv" download><Download size={15}/> Als CSV exportieren</a>}</div><div className="tableScroll"><table><thead><tr><th>{page==='invoices'?'Rechnung':'Befund'}</th><th>Patient</th><th>Datum</th>{page==='invoices'&&<><th>Betrag</th><th>Status</th></>}<th aria-label="Aktion"/></tr></thead><tbody>{[...data[page]].sort(page==='invoices'?compareInvoicesDescending:(a,b)=>order(b,a)).map(item=><tr key={item.id}><td><button className="personLink" onClick={()=>page==='invoices'?setModal({invoice:item}):edit(page,item)}>{page==='invoices'&&!isDraftInvoice(item)?(item.creditFor?'Gutschrift ':'')+item.number+' · ':''}{item.title}</button></td><td><a className="patientLink" href={patientUrl(item.patient)}>{patient(item.patient)?.name}</a></td><td>{short(item.date)}</td>{page==='invoices'&&<><td>{money(item.amount)}</td><td><Status value={invoiceState(item)}/></td></>}<td><button className="iconBtn" aria-label={page==='invoices'?'Rechnung öffnen':'Bearbeiten'} onClick={()=>page==='invoices'?setModal({invoice:item}):edit(page,item)}><ChevronRight size={18}/></button></td></tr>)}</tbody></table></div>{!data[page].length&&<p className="empty">Es wurden noch keine Einträge angelegt.</p>}</section>}
           {page==='reminders'&&<section className="panel"><div className="panelHead"><div><h2>Termin-Erinnerungen</h2><p>Versand innerhalb von 24 Stunden vor geplanten Terminen mit SMS-Einwilligung.</p></div><Status value={data.settings.smsActive?'Aktiv':'Inaktiv'}/></div><div className="tableScroll"><table><thead><tr><th>Termin</th><th>Patient</th><th>Versandstatus</th></tr></thead><tbody>{reminders.map(a=><tr key={a.id}><td><button className="personLink" onClick={()=>edit('appointments',a)}>{short(a.date)} · {a.time}</button></td><td><a className="patientLink" href={patientUrl(a.patient)}>{patient(a.patient)?.name}</a></td><td><Status value={a.smsStatus||(!patient(a.patient)?.sms?'Einwilligung fehlt':a.date<today?'Termin vergangen':!data.settings.smsActive?'Versand inaktiv':'Geplant')}/></td></tr>)}</tbody></table></div>{!reminders.length&&<p className="empty">Noch keine SMS-Erinnerungen geplant.</p>}<div className="sectionActions"><button className="outline" onClick={()=>navigate('settings')}>SMS-Einstellungen <ArrowRight size={16}/></button></div></section>}
           {page==='settings'&&<div className="settingsGrid"><BankSettings api={api}/><InvoiceSettings api={api} onSaved={settings=>setData(previous=>({...previous,settings:{...previous.settings,therapistName:settings.name,practiceName:settings.practiceName}}))}/><BillingScheduleSettings api={api}/><section className="panel integration"><span className="metricIcon blue"><CalendarDays size={23}/></span><h2>Google Kalender</h2><p>Zeige belegte Zeiten aus deinem Google-Kalender in der Wochenansicht. Die App liest nur Zeitblöcke.</p><Status value={data.settings.googleConnected?'Verbunden':data.settings.googleEnabled?'Verfügbar':'Einrichtung erforderlich'}/><div className="sectionActions">{data.settings.googleConnected?<button className="outline" onClick={()=>perform(async()=>{await api('google','DELETE');await refresh();},()=>notify('Google-Kalender getrennt.'))}>Verbindung trennen</button>:data.settings.googleEnabled?<a className="primary" href="/api/google/connect">Google verbinden <MoveUpRight size={15}/></a>:<p>Für die Verbindung werden OAuth-Zugangsdaten benötigt.</p>}</div></section>
           <section className="panel integration"><span className="metricIcon mint"><Bell size={23}/></span><h2>SMS-Erinnerungen</h2><p>Erinnere Patienten mit dokumentierter Einwilligung automatisch an geplante Termine.</p><Status value={data.settings.smsActive?'Aktiv':'Inaktiv'}/><div className="sectionActions">{data.settings.smsEnabled?<button className="outline" onClick={()=>perform(async()=>{await api('sms','POST',{active:!data.settings.smsActive});await refresh();})}>{data.settings.smsActive?'Versand deaktivieren':'Versand aktivieren'}</button>:<p>Für den Versand werden Twilio-Zugangsdaten benötigt.</p>}</div></section></div>}
@@ -572,7 +596,7 @@ const documentationKinds={
   anamnesis:{label:'Anamnese',icon:ClipboardList,color:'blue'},
   diagnosis:{label:'Hypothese/Diagnose',icon:Lightbulb,color:'orange'}
 };
-function PatientPage({patient,protocolAppointment,data,refresh,edit,bookAppointment,openInvoice,upload,uploadPhoto,removePhoto,saveEntry,removePatient,removeEntry,removeSessionPhoto,working,photoVersion}){
+function PatientPage({clinical,patient,protocolAppointment,data,refresh,edit,bookAppointment,openInvoice,upload,uploadPhoto,removePhoto,saveEntry,removePatient,removeEntry,removeSessionPhoto,working,photoVersion}){
   const [newKind,setNewKind]=useState(protocolAppointment?'session':null);
   const newEntry=useRef(null);
   useEffect(()=>{
@@ -663,7 +687,7 @@ function PatientPage({patient,protocolAppointment,data,refresh,edit,bookAppointm
     </section>
     <div className="therapyLayout">
       <div className="therapyMain">
-        <section className="panel">
+        {clinical?<section className="panel">
           <PatientQuestionnaires patient={patient} api={api} Dialog={Dialog} onRefresh={refresh}>
             {({responses,openResponse,openHistory,actions,details:questionnaireDetails})=><>
               <div className="panelHead timelineHead">
@@ -691,14 +715,14 @@ function PatientPage({patient,protocolAppointment,data,refresh,edit,bookAppointm
               })}</ol>:<p className="empty">Im Verlauf sind noch keine Einträge erfasst.</p>}
             </>}
           </PatientQuestionnaires>
-        </section>
+        </section>:<section className="panel"><div className="panelHead"><h2>Verlauf</h2></div><p className="empty">Verlauf, Befunde und Anamnese sind für deine Rolle nicht sichtbar.</p></section>}
         {detail&&<section className="panel" aria-label="Detailansicht">
           <div className="panelHead"><h2>{detail.type==='findings'?'Befund':'Termin'}</h2><button className="iconBtn" type="button" aria-label="Detailansicht schließen" onClick={()=>setSelectedEntry(null)}><X size={18}/></button></div>
           <div className="inlineNewEntry"><TherapyEntry key={therapyEntryId(detail)} item={detail} {...entryProps}/></div>
         </section>}
       </div>
       <aside className="patientSidebar" aria-label="Patientenübersicht">
-      <section className="panel sessionGallery" aria-label="Sitzungsfotos">
+      {clinical&&<section className="panel sessionGallery" aria-label="Sitzungsfotos">
         <div className="panelHead"><h2>Sitzungsfotos</h2><Camera size={19}/></div>
         {photoGroups.length?photoGroups.map(({item,photos})=><section className="galleryGroup" key={item.type+item.id}>
           <h3>{item.kind==='session'?'Sitzung':item.title}</h3><time dateTime={item.date}>{short(item.date)}{item.time?' · '+item.time+' Uhr':''}</time>
@@ -713,8 +737,8 @@ function PatientPage({patient,protocolAppointment,data,refresh,edit,bookAppointm
             </div>;
           })}</div>
         </section>):<p className="empty">Noch keine Fotos zu Sitzungen. Lade ein Foto direkt beim passenden Eintrag hoch.</p>}
-      </section>
-      <PatientSidebarList title="Befunde" icon={FileText} items={findings} empty="Keine Befunde vorhanden." onOpen={openEntry}/>
+      </section>}
+      {clinical&&<PatientSidebarList title="Befunde" icon={FileText} items={findings} empty="Keine Befunde vorhanden." onOpen={openEntry}/>}
       <PatientSidebarList title="Termine" icon={CalendarDays} items={sidebarAppointments} empty="Keine Termine vorhanden." onOpen={openEntry}
         action={<button className="primary small" onClick={()=>bookAppointment(patient.id)}><CalendarDays size={15}/> Neuen Termin vereinbaren</button>}/>
       <section className="panel" aria-label="Rechnungen">
@@ -729,6 +753,7 @@ function PatientPage({patient,protocolAppointment,data,refresh,edit,bookAppointm
             </span>
           </button>;
         })}</div>:<p className="empty">Keine Rechnungen vorhanden.</p>}
+        <PatientPdfPassword key={patient.id} api={api} patientId={patient.id} practice={data.settings.practiceName||''}/>
       </section>
       </aside>
     </div>
@@ -946,6 +971,13 @@ function GoogleExport({appointment:a}){
   return <a className="textBtn" href={'https://calendar.google.com/calendar/render?'+params} target="_blank" rel="noreferrer">In Google Kalender übernehmen <MoveUpRight size={14}/></a>;
 }
 function Root(){
+  if(/^\/rechnung\/?$/.test(location.pathname)){
+    const code=location.hash.slice(1);
+    return <PublicDownload token={/^[A-Za-z0-9_-]{43}$/.test(code)?code:null} Brand={Brand}/>;
+  }
+  return <MainRoot/>;
+}
+function MainRoot(){
   const directPage=/^\/fragebogen\/?$/.test(location.pathname);
   const [route,setRoute]=useState(currentRoute);
   useEffect(()=>{

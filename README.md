@@ -12,7 +12,77 @@ npm run build
 npm start
 ```
 
-Die Anwendung läuft auf http://localhost:3000. Für die React-Entwicklung kann parallel `npm run dev` gestartet werden. Vite leitet die API-Zugriffe an Port 3000 weiter.
+Die Anwendung läuft auf http://localhost:3000 im Profil `local` und ist nur auf diesem Rechner erreichbar. Beim ersten Aufruf richtet ein Assistent die Praxis und das eigene Konto ein. Die Demo mit fiktiven Daten startet mit `DEMO=1 npm start`. Für die React-Entwicklung kann parallel `npm run dev` gestartet werden; Vite leitet die API-Zugriffe an Port 3000 weiter.
+
+## Betriebsprofile
+
+`PRAXIS_PROFILE` legt fest, wie Praxisraum betrieben wird. Einzelheiten stehen in [ARCHITEKTUR.md](ARCHITEKTUR.md), Abschnitt 2.
+
+- **`local`** (Standard): ein Computer, nur über `localhost` erreichbar, genau eine Praxis.
+- **`lan`**: Server im Praxisnetz, genau eine Praxis, HTTPS verpflichtend. Entweder spricht der Server selbst HTTPS (`TLS_CERT_FILE`, `TLS_KEY_FILE`, dann lauscht er auf allen Adressen), oder ein TLS-Proxy auf demselben Rechner steht davor (dann lauscht er nur auf `127.0.0.1`). `PUBLIC_URL` ist die Adresse, unter der die Praxis den Server aufruft. Beim ersten Start steht in der Konsole ein **Einrichtungscode**, den der Einrichtungsassistent abfragt.
+
+  ```sh
+  PRAXIS_PROFILE=lan PUBLIC_URL=https://praxis.lan TLS_CERT_FILE=/etc/praxisraum/cert.pem TLS_KEY_FILE=/etc/praxisraum/key.pem npm start
+  ```
+
+- **`saas`**: viele Praxen, HTTPS über einen Proxy, Verschlüsselung und Zwei-Faktor-Anmeldung sind Pflicht. Praxen werden nur über die Kommandozeile angelegt. `SERVER_KEY_FILE` muss auf eine vom Betreiber erzeugte Datei zeigen (`openssl rand -base64 32`, Rechte 600, außerhalb von `DATA_DIR`).
+
+Der **Serverschlüssel** verschlüsselt die Geheimnisse der Zwei-Faktor-Anmeldung. Bei `local` und `lan` wird er beim ersten Start unter `~/.config/praxisraum/server.key` angelegt (anderer Ort mit `SERVER_KEY_FILE`). Er gehört nicht in dasselbe Backup wie `DATA_DIR`. Geht er verloren, hilft `reset-mfa`.
+
+Bestehende Installationen: Der Demo-Modus ist nicht mehr automatisch aktiv (früher bis `DEMO=0`), und der Server lauscht ohne Profil nur noch auf `127.0.0.1`. Für einen öffentlichen Demo-Server daher `PRAXIS_PROFILE=saas DEMO=1` samt `PUBLIC_URL` und `SERVER_KEY_FILE` setzen.
+
+## Windows-Paket
+
+```sh
+npm run package:windows
+```
+
+baut in `build/` zwei Dateien für Windows 10/11 (x64):
+
+- `Praxisraum-<version>-Setup.exe`: Installer für den angemeldeten Benutzer, ohne Administratorrechte. Er legt Verknüpfungen im Startmenü und auf dem Desktop an und auf Wunsch einen Autostart. Für den Installer muss NSIS (`makensis`) installiert sein, unter Linux mit `apt install nsis`.
+- `Praxisraum-<version>-win-x64.zip`: dasselbe zum Entpacken, ohne Installation.
+
+Das Paket bringt Node.js für Windows mit. Das Skript lädt es von nodejs.org und prüft die Prüfsumme. Die Laufzeitabhängigkeiten werden mit den Windows-Binärdateien installiert (`sharp`). Gestartet wird über `Praxisraum.cmd` im Profil `local`: Ein Konsolenfenster zeigt, dass Praxisraum läuft, und der Browser öffnet sich. Ein zweiter Start öffnet nur den Browser. Die Daten liegen in `%LOCALAPPDATA%\Praxisraum\Daten`, der Serverschlüssel getrennt davon in `…\Schluessel`, Einstellungen (z. B. für das Profil `lan`) in `…\praxisraum.env`. Update und Deinstallation lassen die Daten unverändert. Hinweise für Anwenderinnen und Anwender stehen in [`windows/LIESMICH.txt`](windows/LIESMICH.txt), die Einrichtung als Server im Praxisnetz mit Zertifikat in [`windows/PRAXISNETZ.txt`](windows/PRAXISNETZ.txt). Ohne Signatur warnt Windows SmartScreen beim ersten Start (siehe unten).
+
+Notfallbefehle brauchen in den Profilen `local` und `lan` keine Praxiskennung, z. B. `Praxisraum.cmd reset-mfa lisa`.
+
+### Installer signieren
+
+Ist `PRAXISRAUM_SIGN` gesetzt, signiert `npm run package:windows` den Installer und das darin enthaltene Deinstallationsprogramm (Authenticode). Die Variable enthält den Befehl, der eine Datei signiert; [`scripts/sign-windows.mjs`](scripts/sign-windows.mjs) setzt `{datei}` ein und, wenn das Werkzeug eine eigene Ausgabedatei braucht, `{ausgabe}`. `node.exe` ist bereits von Node.js signiert. `Praxisraum.cmd` lässt sich als Batchdatei nicht signieren. Im ZIP liegt deshalb keine weitere Programmdatei, die eine eigene Signatur bräuchte.
+
+Für die Signatur braucht es ein **Code-Signing-Zertifikat**, das auf die herausgebende Person oder Firma ausgestellt ist. Ein selbst erstelltes Zertifikat hilft gegen SmartScreen nicht. Seit 2023 liegt der private Schlüssel solcher Zertifikate immer auf einem Hardware-Token oder in einem Cloud-Dienst, nicht mehr als Datei. Übliche Wege:
+
+- **Microsoft Trusted Signing** (Azure): monatliches Abo, Identitätsprüfung durch Microsoft, Signieren über die Cloud. Für welche Länder und Rechtsformen es angeboten wird, vorher bei Microsoft prüfen. Beispiel mit [jsign](https://ebourg.github.io/jsign/) und der Azure-CLI:
+
+  ```sh
+  export PRAXISRAUM_SIGN='jsign --storetype TRUSTEDSIGNING --keystore weu.codesigning.azure.net --storepass "$(az account get-access-token --resource https://codesigning.azure.net --query accessToken -o tsv)" --alias <konto>/<zertifikatprofil> --tsaurl http://timestamp.acs.microsoft.com --tsmode RFC3161 {datei}'
+  ```
+
+- **Zertifikat einer Zertifizierungsstelle** (OV oder EV, z. B. Sectigo, SSL.com, Certum) auf einem USB-Token. Beispiel mit `osslsigncode` (`apt install osslsigncode`) über PKCS#11; Modul und Schlüssel-URI nennt der Token-Hersteller:
+
+  ```sh
+  export PRAXISRAUM_SIGN='osslsigncode sign -pkcs11module /usr/lib/<token-modul>.so -key "pkcs11:..." -certs zertifikat.pem -n Praxisraum -h sha256 -t http://timestamp.digicert.com -in {datei} -out {ausgabe}'
+  ```
+
+Der Zeitstempel (`-t`, `--tsaurl`) sorgt dafür, dass die Signatur auch nach Ablauf des Zertifikats gültig bleibt.
+
+Mit der Signatur zeigt Windows den Namen der herausgebenden Person oder Firma statt „Unbekannter Herausgeber“. SmartScreen warnt bei neuen Zertifikaten trotzdem, bis genug Downloads eine Reputation aufgebaut haben. Das gilt inzwischen auch für EV-Zertifikate. Prüfen lässt sich die Signatur mit `osslsigncode verify -in build/Praxisraum-<version>-Setup.exe` oder unter Windows in den Dateieigenschaften, Reiter „Digitale Signaturen“.
+
+## Tests
+
+```sh
+npm test
+```
+
+Die Tests starten den Server mit einem temporären Datenverzeichnis und prüfen API und Datenbankmigrationen.
+
+## Datenbank und Migrationen
+
+Registry und Praxisdatenbanken tragen ihre Schemaversion in `PRAGMA user_version`. Beim Öffnen führt der Server fehlende Migrationen aus `db/registry-migrations.js` und `db/tenant-migrations.js` aus, jeweils in einer eigenen Transaktion. Eine Datenbank mit neuerer Schemaversion als bekannt öffnet der Server nicht. Bestehende Installationen werden beim ersten Start automatisch übernommen. Vor einem Update ein Backup von `DATA_DIR` anlegen.
+
+Migration 2 überführt die frühere Sammeltabelle `records` in relationale Tabellen. Findet sie verwaiste Datensätze (z. B. einen Termin ohne Patient), bricht sie ohne Änderungen ab und der Server startet nicht. Die Meldung nennt die Anzahl je Art.
+
+Neue Schemaänderungen kommen immer als zusätzliche Migration ans Ende der Liste. Veröffentlichte Migrationen werden nicht verändert. Zielarchitektur und Umsetzungsplan stehen in [ARCHITEKTUR.md](ARCHITEKTUR.md).
 
 ## Mandanten
 
@@ -24,7 +94,29 @@ Eine Praxis kann über die Kommandozeile provisioniert werden. `PRACTICE_PASSWOR
 npm start -- create praxis-nord "Praxis Nord" praxisleitung
 ```
 
-Beim Betrieb mit Praxis-Login `DEMO=0` und `PUBLIC_URL=https://praxis.example.de` setzen. Für lokale Tests ist `http://localhost:3000` zulässig. Der HTTPS-Endpunkt muss extern bereitgestellt werden. In diesem MVP gibt es einen Praxiszugang pro Mandant und serverseitig provisionierte Praxen.
+Der dabei angelegte Benutzer ist die Praxisleitung. In den Profilen `local` und `lan` gibt es genau eine Praxis; `create` lehnt eine zweite ab. Im Profil `saas` schaltet `create` die Verschlüsselung ein und gibt den Wiederherstellungsschlüssel einmal aus (mit `ENCRYPT=1` auch in den anderen Profilen). Eine bestehende, unverschlüsselte Praxis stellt `PRACTICE_PASSWORD=… npm start -- enable-encryption praxis-nord praxisleitung` vor dem Wechsel nach `saas` um.
+
+## Benutzer, Rollen und Zwei-Faktor-Anmeldung
+
+Die Praxisleitung legt unter „Benutzer & Rollen“ weitere Benutzer an und vergibt eine Rolle: Praxisleitung, Therapeut/in oder Verwaltung (ohne Verlauf, Befunde und Anamnese). Neue Benutzer bekommen ein vorläufiges Passwort und müssen es bei der ersten Anmeldung ändern. Unter „Mein Konto“ ändert jeder Benutzer das eigene Passwort und richtet die Zwei-Faktor-Anmeldung mit einer Authenticator-App ein. Auf derselben Seite wie die Benutzer zeigt das Zugriffsprotokoll, wer wann welche Funktion aufgerufen hat, ohne Inhalte.
+
+Notfallzugang mit Zugriff auf den Server:
+
+```sh
+PRACTICE_PASSWORD='vorläufiges Passwort' npm start -- reset-password praxis-nord praxisleitung
+```
+
+```sh
+npm start -- reset-mfa praxis-nord praxisleitung
+```
+
+Die Rechte und das Rollenmodell beschreibt [ARCHITEKTUR.md](ARCHITEKTUR.md), Abschnitt 6.
+
+## Verschlüsselung der Patientendaten
+
+Die Praxisleitung schaltet unter „Benutzer & Rollen“ die Verschlüsselung ein. Dann werden Patientenakten, Verlauf, Fotos, Rechnungsinhalte, Mails, Bankbuchungen und das Google-Token in der Datenbank mit AES-256-GCM gespeichert; bestehende Daten werden im Hintergrund umgeschrieben. Beim Einschalten erscheint einmal ein **Wiederherstellungsschlüssel**. Er muss ausgedruckt oder abgeschrieben und getrennt verwahrt werden, denn ohne ihn sind die Daten verloren, wenn alle Passwörter vergessen werden.
+
+Der Schlüssel liegt nur im Arbeitsspeicher, solange jemand angemeldet ist. Nach einem Neustart des Servers fragt die Oberfläche nach dem Passwort. SMS-Erinnerungen laufen trotzdem weiter, öffentliche Fragebögen werden angenommen und beim nächsten Entsperren übernommen. Einzelheiten und Grenzen stehen in [ARCHITEKTUR.md](ARCHITEKTUR.md), Abschnitt 5.
 
 ## Google Kalender
 
@@ -75,5 +167,7 @@ Gutschriften vor dem Datum der ersten gestellten Rechnung erscheinen bereits unt
 ### Rechnungen per E-Mail
 
 In den Rechnungseinstellungen lassen sich Praxisanschrift, Therapeutenanschrift, Praxis-E-Mail-Adresse und Logo hinterlegen. Beim Ausstellen werden die Angaben im Rechnungsdokument gespeichert. Für den Versand ist die dokumentierte Einwilligung für die jeweilige Empfängeradresse in der Patientenakte erforderlich.
+
+Ein Anhang ist immer ein **kennwortgeschütztes PDF** (AES-256); lokal und im Praxisnetz (`local`, `lan`) ist das die einzige Versandart. Im Profil `saas` gibt es zusätzlich den **Download-Link** (24 Stunden, höchstens 5 Abrufe), wahlweise mit Kennwort. Das Kennwort erzeugt die Anwendung einmal je Patientenakte. Es steht nie in der Mail. Nach dem Versand und in der Patientenakte (Abschnitt „Rechnungen“) kann es angezeigt, kopiert oder als Zettel gedruckt und auf einem anderen Weg weitergegeben werden. Im Testversand ohne SMTP zeigt der Dialog einen Download-Link direkt an. Unter „Rechnungen“ gibt es außerdem einen CSV-Export für die Steuerberatung.
 
 Für den echten Versand enthält die Servervariable `SMTP_ACCOUNTS` ein JSON-Objekt mit der Praxiskennung als Schlüssel. Der Wert enthält `host`, `port`, `user`, `password` und `from`. Die konfigurierte Adresse `from` muss der in der Praxis hinterlegten E-Mail-Adresse entsprechen. Port 465 verwendet direktes TLS, bei anderen Ports ist STARTTLS erforderlich. Für Demo-Praxen und Praxen ohne SMTP-Konfiguration wird lokal in den Mail-Ausgang zugestellt.
