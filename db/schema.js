@@ -64,7 +64,9 @@ export const tenantColumns={
   sent_mail:{id:S,invoice:S,number:S,recipient:X,subject:X,body:X,sentAt:S,filename:X,pdf:X,delivery:S,protected:S},
   patient_secrets:{patient:S,pdf_password:X},
   downloads:{id:S,invoice:S,mail:S,filename:S,pdf:T,protected:S,created:S,expires:S,max_downloads:S,downloads:S},
-  mail_delivery:{id:S,sender:G,mode:S,state:S}
+  mail_delivery:{id:S,sender:G,mode:S,state:S},
+  // message ist die Meldung des Anbieters (z. B. „Karte abgelehnt“).
+  card_payments:{id:S,invoice:S,provider:S,external:S,details:S,cents:S,status:S,message:G,created:S,finished:S,user:S}
 };
 
 // Zeilenschlüssel der Tabellen mit sensiblen Spalten. Er geht als Kontext in

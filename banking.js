@@ -4,6 +4,7 @@ import {parse} from 'csv-parse/sync';
 import express from 'express';
 import {bankAccounts,bankBookings,bankAssignments,storedFingerprint,bookingFingerprint} from './db/banking.js';
 import {records as recordStore} from './db/records.js';
+import {cardPayments} from './db/payments.js';
 
 const formats=['bawag','erste','other'];
 const countryLengths={AT:20,DE:22,CH:21,LI:21,IT:27,FR:27,BE:16,NL:18,ES:24,SK:24,CZ:24,SI:19,HU:28,PL:28,GB:22,IE:22,RO:24,HR:21};
@@ -150,8 +151,11 @@ function matchingName(patientName,booking){
   return [patient,reversed].some(parts=>purpose.includes(' '+parts.join(' ')+' '));
 }
 
-function reportsFor(db,records,withSource=false){
+export function reportsFor(db,records,withSource=false){
   const patients=records(db,'patients'), invoices=records(db,'invoices');
+  // Kartenzahlungen am Terminal gehören fest zu ihrer Rechnung und werden vor
+  // den Bankbuchungen angerechnet.
+  const cardPaid=cardPayments.paidByInvoice(db);
   const accountNames=bankAccounts.labels(db);
   const byIban=new Map(), byNumber=new Map();
   for(const patient of patients){
@@ -187,11 +191,12 @@ function reportsFor(db,records,withSource=false){
   }
   for(const invoice of invoices){
     const report=reports.get(invoice.patient);
-    if(report)report.invoices.push({...invoice,cents:invoiceCents(invoice),allocatedCents:0,openCents:0});
+    const cents=invoiceCents(invoice), card=Math.min(cardPaid.get(invoice.id)||0,Math.max(cents,0));
+    if(report)report.invoices.push({...invoice,cents,allocatedCents:card,cardCents:card,openCents:0});
   }
   for(const report of reports.values()){
     const credits=new Map(report.invoices.filter(invoice=>invoice.creditFor&&isIssuedInvoice(invoice)).map(invoice=>[invoice.creditFor,invoice]));
-    const available=receivableInvoices(report.invoices).filter(invoice=>invoice.status==='Offen'&&invoice.cents>0)
+    const available=receivableInvoices(report.invoices).filter(invoice=>invoice.status==='Offen'&&invoice.cents>invoice.allocatedCents)
       .sort((a,b)=>chronological(a,b)||compareInvoicesDescending(b,a));
     let target=0;
     const assigned=[];
