@@ -4,6 +4,7 @@ import {parse} from 'csv-parse/sync';
 import express from 'express';
 import {bankAccounts,bankBookings,bankAssignments,storedFingerprint,bookingFingerprint} from './db/banking.js';
 import {records as recordStore} from './db/records.js';
+import {patientNumbersIn} from './payment-qr.js';
 import {cardPayments} from './db/payments.js';
 
 const formats=['bawag','erste','other'];
@@ -158,6 +159,7 @@ export function reportsFor(db,records,withSource=false){
   const cardPaid=cardPayments.paidByInvoice(db);
   const accountNames=bankAccounts.labels(db);
   const byIban=new Map(), byNumber=new Map();
+  const byPatientNumber=new Map(patients.filter(patient=>patient.number).map(patient=>[patient.number,patient.id]));
   for(const patient of patients){
     if(!patient.iban)continue;
     const iban=normalizeIban(patient.iban);
@@ -186,7 +188,10 @@ export function reportsFor(db,records,withSource=false){
     const numberMatches=new Set(booking.numbers.flatMap(number=>byNumber.get(number.replace(/^0+/,''))||[]));
     const candidates=booking.ibans.length?ibanMatches:numberMatches;
     const matching=[...candidates].filter(id=>matchingName(reports.get(id)?.name,booking));
+    // Sonst über die Patientennummer aus der Zahlungsreferenz (QR-Code auf der Rechnung).
+    const referenced=matching.length===1?[]:[...new Set(patientNumbersIn(booking.purpose).map(number=>byPatientNumber.get(number)).filter(Boolean))];
     if(matching.length===1)reports.get(matching[0]).bookings.push(booking);
+    else if(referenced.length===1)reports.get(referenced[0]).bookings.push(booking);
     else unmatched.push(booking);
   }
   for(const invoice of invoices){

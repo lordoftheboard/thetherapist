@@ -303,6 +303,7 @@ Ein ungeschützter Anhang ist in keinem Profil möglich; der Server schützt jed
 | 6 | Betriebsprofile `local`/`lan`/`saas`, Demo nur ausdrücklich, Bindung an `127.0.0.1` für `local`, HTTPS, Einrichtungsassistent, Pflichten im SaaS, Serverschlüssel für TOTP, Zwei-Faktor-Pflicht je Praxis, Aufbewahrung und Export des Zugriffsprotokolls | erledigt |
 | 7 | Kartenzahlung am Terminal mit Stripe, Viva und SumUp, Einrichtung in den Einstellungen, Anrechnung im Bankabgleich | erledigt |
 | 8 | Dokumente in der Patientenakte, Import von Patientenordnern mit Namenserkennung, Vorschau und Rückgängig (Migration 7) | erledigt |
+| 9 | Startnummer für Rechnungsnummern, Patientennummern (Migration 8), QR-Code für die Überweisung mit Zahlungsreferenz, Zuordnung von Bankbuchungen über die Referenz | erledigt |
 | später | Entschlüsselung im Client für SaaS (Abschnitt 10), falls SaaS angeboten wird | zurückgestellt |
 
 Phase 3 ist auch ohne Verschlüsselung nutzbar, Phase 4 setzt die Benutzer aus Phase 3 voraus. Jede Phase muss im Modus `none` vollständig funktionieren.

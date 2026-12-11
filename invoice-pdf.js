@@ -6,11 +6,13 @@ import {normalizeIban,validIban} from './banking.js';
 import {invoicePositions} from './tariff-types.js';
 import {invoiceDocuments,invoiceNumbering,formatInvoiceNumber} from './db/billing.js';
 import {protectedPdfOptions,upgradeToR6} from './crypto/pdf.js';
+import QRCode from 'qrcode';
+import {epcPayload,paymentReference} from './payment-qr.js';
 
 const settingsKey='invoice-presentation';
 const formatDate=date=>date?.split('-').reverse().join('.')||'';
 const money=cents=>new Intl.NumberFormat('de-AT',{style:'currency',currency:'EUR'}).format(cents/100);
-const defaults=account=>({name:account.user,practiceName:account.name,greeting:'Mit freundlichen Grüßen',iban:'',therapistAddress:'',practiceAddress:'',email:''});
+const defaults=account=>({name:account.user,practiceName:account.name,greeting:'Mit freundlichen Grüßen',iban:'',accountHolder:'',therapistAddress:'',practiceAddress:'',email:''});
 
 export function invoicePresentation(db,account,setting){
   return {...defaults(account),...JSON.parse(setting(db,settingsKey)||'{}')};
@@ -27,13 +29,14 @@ export function registerInvoicePdf(app,{get,setting,set}){
     const therapistAddress=req.body?.therapistAddress??previous.therapistAddress;
     const practiceAddress=req.body?.practiceAddress??previous.practiceAddress;
     const email=cleanEmail(req.body?.email??previous.email);
+    const accountHolder=req.body?.accountHolder??previous.accountHolder??'';
     const bank=normalizeIban(iban);
     if(typeof name!=='string'||!name.trim()||name.trim().length>150||/[\r\n]/.test(name)||
       typeof practiceName!=='string'||!practiceName.trim()||practiceName.trim().length>150||/[\r\n]/.test(practiceName)||
       typeof greeting!=='string'||greeting.trim().length>500||(bank&&!validIban(bank))||
       [therapistAddress,practiceAddress].some(address=>typeof address!=='string'||address.trim().length>350||address.trim().split(/\n/).length>5)||
-      (email&&!validEmail(email))){
-      return res.status(400).json({error:'Bitte prüfe Praxisname, Name, Anschriften, E-Mail-Adresse, Grußformel und IBAN.'});
+      (email&&!validEmail(email))||typeof accountHolder!=='string'||accountHolder.trim().length>70||/[\r\n]/.test(accountHolder)){
+      return res.status(400).json({error:'Bitte prüfe Praxisname, Name, Anschriften, E-Mail-Adresse, Grußformel, Kontoinhaber und IBAN.'});
     }
     let images;
     try{
@@ -43,7 +46,7 @@ export function registerInvoicePdf(app,{get,setting,set}){
       ]);
     }catch(error){return res.status(400).json({error:error.message});}
     const current=read(req);
-    const updated={name:name.trim(),practiceName:practiceName.trim(),greeting:greeting.trim(),iban:bank,email,therapistAddress:therapistAddress.trim(),
+    const updated={name:name.trim(),practiceName:practiceName.trim(),greeting:greeting.trim(),iban:bank,accountHolder:accountHolder.trim(),email,therapistAddress:therapistAddress.trim(),
       practiceAddress:practiceAddress.trim(),signature:images[0]===undefined?current.signature:images[0],logo:images[1]===undefined?current.logo:images[1]};
     set(req.db,settingsKey,JSON.stringify(updated));
     res.json(summary(updated));
@@ -103,7 +106,9 @@ export function createInvoicePdf(db,invoice,account,{get,setting},{password}={})
   if(!presentation.patient)return null;
   if(isDraftInvoice(invoice))presentation.settings={...presentation.settings,signature:null};
   const filename=(isDraftInvoice(invoice)?'Rechnungsentwurf':invoice.number).replace(/[^a-zA-Z0-9_-]/g,'-')+'.pdf';
-  return new Promise((resolve,reject)=>{
+  const payment=paymentDetails(invoice,presentation.patient,presentation.settings);
+  const qr=payment?.payload?QRCode.toBuffer(payment.payload,{errorCorrectionLevel:'M',margin:4,scale:8}):Promise.resolve(null);
+  return qr.then(png=>new Promise((resolve,reject)=>{
     const protection=password?protectedPdfOptions(password):{};
     const doc=new PDFDocument({size:'A4',margin:48,info:{Title:invoiceTitle(invoice)},...protection});
     if(password)upgradeToR6(doc,protection);
@@ -111,16 +116,26 @@ export function createInvoicePdf(db,invoice,account,{get,setting},{password}={})
     doc.on('data',chunk=>chunks.push(chunk));
     doc.once('error',reject);
     doc.once('end',()=>resolve({filename,bytes:Buffer.concat(chunks)}));
-    renderInvoice(doc,invoice,presentation.patient,presentation.settings,presentation.settings.practiceName||presentation.practice);
+    renderInvoice(doc,invoice,presentation.patient,presentation.settings,presentation.settings.practiceName||presentation.practice,payment&&{...payment,png});
     doc.end();
-  });
+  }));
+}
+
+// Überweisungsangaben für ausgestellte, offene Rechnungen mit IBAN der Praxis.
+// Empfänger im QR-Code ist der Kontoinhaber, sonst der Name des Therapeuten.
+export function paymentDetails(invoice,patient,settings){
+  if(!settings.iban||invoice.creditFor||invoice.status==='Storniert')return null;
+  const reference=isDraftInvoice(invoice)?'':paymentReference(patient,invoice);
+  const payload=isDraftInvoice(invoice)?null:epcPayload({name:settings.accountHolder||settings.name,iban:settings.iban,
+    cents:Math.round(invoice.amount*100),reference});
+  return {reference,payload};
 }
 
 export function sendInlinePdf(res,filename,bytes){
   res.type('pdf').set('Content-Disposition','inline; filename="'+filename+'"').send(Buffer.from(bytes));
 }
 
-function renderInvoice(doc,invoice,patient,settings,practice){
+function renderInvoice(doc,invoice,patient,settings,practice,payment){
   const left=48;
   const width=doc.page.width-left*2;
   const bottom=doc.page.height-48;
@@ -187,13 +202,31 @@ function renderInvoice(doc,invoice,patient,settings,practice){
   });
   normal();
   const greetingHeight=doc.heightOfString(settings.greeting,{width});
-  const space=100+greetingHeight+(settings.iban?45:0)+(settings.signature?66:0);
+  // Mit Ruhezone (vier Module weißer Rand), wie der QR-Standard sie verlangt.
+  const qrSize=104;
+  const space=100+greetingHeight+(payment?(payment.png?qrSize+30:60):0)+(settings.signature?66:0);
   if(y+space>bottom){doc.addPage();y=52;}
   bold().fontSize(14).text('Rechnungsbetrag  '+money(Math.round(invoice.amount*100)),left,y+16,{width,align:'right'});
   normal();
-  if(settings.iban&&!invoice.creditFor&&invoice.status!=='Storniert'){
-    doc.text('Ich bitte um rasche Überweisung auf folgendes Konto:',left,doc.y+24,{width});
-    bold().fontSize(11).text(settings.iban.replace(/.{4}(?=.)/g,'$& '),left,doc.y+3,{width});
+  if(payment){
+    const top=doc.y+24;
+    const textWidth=payment.png?width-qrSize-24:width;
+    doc.text('Ich bitte um rasche Überweisung auf folgendes Konto:',left,top,{width:textWidth});
+    bold().fontSize(11).text(settings.iban.replace(/.{4}(?=.)/g,'$& '),left,doc.y+3,{width:textWidth});
+    normal();
+    if(settings.accountHolder)doc.text('Kontoinhaber: '+settings.accountHolder,left,doc.y+3,{width:textWidth});
+    if(payment.reference){
+      doc.text('Zahlungsreferenz: ',left,doc.y+3,{width:textWidth,continued:true});
+      bold().text(payment.reference);
+      normal();
+    }
+    if(payment.png){
+      const x=left+width-qrSize+8;
+      doc.image(payment.png,x,top-8,{width:qrSize,height:qrSize});
+      doc.fontSize(8).fillColor('#65647a').text('Mit der Banking-App scannen',x-30,top+qrSize-2,{width:qrSize+30-8,align:'right'});
+      normal();
+      doc.y=Math.max(doc.y,top+qrSize+14);
+    }
   }
   normal();
   if(settings.greeting)doc.text(settings.greeting,left,doc.y+24,{width});

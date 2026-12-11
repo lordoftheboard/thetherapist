@@ -19,7 +19,9 @@ export const entities={
       ['name','name','text'],['email','email','text'],['phone','phone','text'],['birth','birth','text'],
       ['sms','sms','bool'],['iban','iban','text'],['street','street','text'],['postcode','postcode','text'],
       ['city','city','text'],['country','country','text'],['emailConsentAddress','email_consent_address','text'],
-      ['emailAlternate','email_alternate','text'],['date','date','text']
+      ['emailAlternate','email_alternate','text'],['date','date','text'],
+      // Vergibt records.save beim Anlegen; bleibt danach unverändert.
+      ['number','number','int']
     ]
   },
   appointments:{

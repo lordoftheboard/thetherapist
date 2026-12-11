@@ -124,7 +124,8 @@ test('Migration 2 überführt records verlustfrei in relationale Tabellen', () =
     const db = tenantPool(dir)('v1');
     assert.equal(schemaVersion(db), tenantMigrations.length);
     const strip = ({revision, ...rest}) => rest;
-    assert.deepEqual(strip(records.get(db, 'patients', 'p1')), patient);
+    // Migration 8 vergibt Patientennummern nach Aufnahmedatum.
+    assert.deepEqual(strip(records.get(db, 'patients', 'p1')), {...patient, number: 1});
     assert.deepEqual(strip(records.get(db, 'appointments', 'a1')), appointment);
     assert.deepEqual(strip(records.get(db, 'findings', 's1')), session);
     assert.deepEqual(strip(records.get(db, 'findings', 's2')), planned);
