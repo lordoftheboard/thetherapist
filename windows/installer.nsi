@@ -11,6 +11,14 @@ Unicode true
   !error "VERSION fehlt"
 !endif
 
+; Signieren (optional): SIGNER ist der Befehl, der eine Datei signiert, %1 die
+; Datei. Das Deinstallationsprogramm wird beim Erzeugen signiert, bevor es in
+; den Installer kommt; der Installer selbst ganz am Ende.
+!ifdef SIGNER
+  !uninstfinalize '${SIGNER} "%1"' = 0
+  !finalize '${SIGNER} "%1"' = 0
+!endif
+
 Name "Praxisraum"
 OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\Programs\Praxisraum"

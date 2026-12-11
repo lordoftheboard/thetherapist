@@ -110,7 +110,11 @@ console.log(zip);
 if (has('makensis')) {
   step('Installer erstellen');
   const setup = join(build, 'Praxisraum-' + pkg.version + '-Setup.exe');
-  run('makensis', ['-V2', '-DVERSION=' + pkg.version, '-DSOURCE=' + stage, '-DOUTFILE=' + setup, join(root, 'windows', 'installer.nsi')]);
+  const sign = process.env.PRAXISRAUM_SIGN
+    ? ['-DSIGNER="' + process.execPath + '" "' + join(root, 'scripts', 'sign-windows.mjs') + '"']
+    : [];
+  console.log(sign.length ? 'Installer und Deinstallationsprogramm werden signiert (PRAXISRAUM_SIGN).' : 'Ohne Signatur (PRAXISRAUM_SIGN nicht gesetzt).');
+  run('makensis', ['-V2', '-DVERSION=' + pkg.version, '-DSOURCE=' + stage, '-DOUTFILE=' + setup, ...sign, join(root, 'windows', 'installer.nsi')]);
   console.log(setup);
 } else {
   console.log('\nmakensis nicht gefunden: kein Installer, nur das ZIP. (Linux: apt install nsis, Windows: NSIS installieren)');

@@ -42,9 +42,31 @@ baut in `build/` zwei Dateien für Windows 10/11 (x64):
 - `Praxisraum-<version>-Setup.exe`: Installer für den angemeldeten Benutzer, ohne Administratorrechte. Er legt Verknüpfungen im Startmenü und auf dem Desktop an und auf Wunsch einen Autostart. Für den Installer muss NSIS (`makensis`) installiert sein, unter Linux mit `apt install nsis`.
 - `Praxisraum-<version>-win-x64.zip`: dasselbe zum Entpacken, ohne Installation.
 
-Das Paket bringt Node.js für Windows mit. Das Skript lädt es von nodejs.org und prüft die Prüfsumme. Die Laufzeitabhängigkeiten werden mit den Windows-Binärdateien installiert (`sharp`). Gestartet wird über `Praxisraum.cmd` im Profil `local`: Ein Konsolenfenster zeigt, dass Praxisraum läuft, und der Browser öffnet sich. Ein zweiter Start öffnet nur den Browser. Die Daten liegen in `%LOCALAPPDATA%\Praxisraum\Daten`, der Serverschlüssel getrennt davon in `…\Schluessel`, Einstellungen (z. B. für das Profil `lan`) in `…\praxisraum.env`. Update und Deinstallation lassen die Daten unverändert. Hinweise für Anwenderinnen und Anwender stehen in [`windows/LIESMICH.txt`](windows/LIESMICH.txt), die Einrichtung als Server im Praxisnetz mit Zertifikat in [`windows/PRAXISNETZ.txt`](windows/PRAXISNETZ.txt). Der Installer ist nicht signiert; Windows SmartScreen warnt deshalb beim ersten Start.
+Das Paket bringt Node.js für Windows mit. Das Skript lädt es von nodejs.org und prüft die Prüfsumme. Die Laufzeitabhängigkeiten werden mit den Windows-Binärdateien installiert (`sharp`). Gestartet wird über `Praxisraum.cmd` im Profil `local`: Ein Konsolenfenster zeigt, dass Praxisraum läuft, und der Browser öffnet sich. Ein zweiter Start öffnet nur den Browser. Die Daten liegen in `%LOCALAPPDATA%\Praxisraum\Daten`, der Serverschlüssel getrennt davon in `…\Schluessel`, Einstellungen (z. B. für das Profil `lan`) in `…\praxisraum.env`. Update und Deinstallation lassen die Daten unverändert. Hinweise für Anwenderinnen und Anwender stehen in [`windows/LIESMICH.txt`](windows/LIESMICH.txt), die Einrichtung als Server im Praxisnetz mit Zertifikat in [`windows/PRAXISNETZ.txt`](windows/PRAXISNETZ.txt). Ohne Signatur warnt Windows SmartScreen beim ersten Start (siehe unten).
 
 Notfallbefehle brauchen in den Profilen `local` und `lan` keine Praxiskennung, z. B. `Praxisraum.cmd reset-mfa lisa`.
+
+### Installer signieren
+
+Ist `PRAXISRAUM_SIGN` gesetzt, signiert `npm run package:windows` den Installer und das darin enthaltene Deinstallationsprogramm (Authenticode). Die Variable enthält den Befehl, der eine Datei signiert; [`scripts/sign-windows.mjs`](scripts/sign-windows.mjs) setzt `{datei}` ein und, wenn das Werkzeug eine eigene Ausgabedatei braucht, `{ausgabe}`. `node.exe` ist bereits von Node.js signiert. `Praxisraum.cmd` lässt sich als Batchdatei nicht signieren. Im ZIP liegt deshalb keine weitere Programmdatei, die eine eigene Signatur bräuchte.
+
+Für die Signatur braucht es ein **Code-Signing-Zertifikat**, das auf die herausgebende Person oder Firma ausgestellt ist. Ein selbst erstelltes Zertifikat hilft gegen SmartScreen nicht. Seit 2023 liegt der private Schlüssel solcher Zertifikate immer auf einem Hardware-Token oder in einem Cloud-Dienst, nicht mehr als Datei. Übliche Wege:
+
+- **Microsoft Trusted Signing** (Azure): monatliches Abo, Identitätsprüfung durch Microsoft, Signieren über die Cloud. Für welche Länder und Rechtsformen es angeboten wird, vorher bei Microsoft prüfen. Beispiel mit [jsign](https://ebourg.github.io/jsign/) und der Azure-CLI:
+
+  ```sh
+  export PRAXISRAUM_SIGN='jsign --storetype TRUSTEDSIGNING --keystore weu.codesigning.azure.net --storepass "$(az account get-access-token --resource https://codesigning.azure.net --query accessToken -o tsv)" --alias <konto>/<zertifikatprofil> --tsaurl http://timestamp.acs.microsoft.com --tsmode RFC3161 {datei}'
+  ```
+
+- **Zertifikat einer Zertifizierungsstelle** (OV oder EV, z. B. Sectigo, SSL.com, Certum) auf einem USB-Token. Beispiel mit `osslsigncode` (`apt install osslsigncode`) über PKCS#11; Modul und Schlüssel-URI nennt der Token-Hersteller:
+
+  ```sh
+  export PRAXISRAUM_SIGN='osslsigncode sign -pkcs11module /usr/lib/<token-modul>.so -key "pkcs11:..." -certs zertifikat.pem -n Praxisraum -h sha256 -t http://timestamp.digicert.com -in {datei} -out {ausgabe}'
+  ```
+
+Der Zeitstempel (`-t`, `--tsaurl`) sorgt dafür, dass die Signatur auch nach Ablauf des Zertifikats gültig bleibt.
+
+Mit der Signatur zeigt Windows den Namen der herausgebenden Person oder Firma statt „Unbekannter Herausgeber“. SmartScreen warnt bei neuen Zertifikaten trotzdem, bis genug Downloads eine Reputation aufgebaut haben. Das gilt inzwischen auch für EV-Zertifikate. Prüfen lässt sich die Signatur mit `osslsigncode verify -in build/Praxisraum-<version>-Setup.exe` oder unter Windows in den Dateieigenschaften, Reiter „Digitale Signaturen“.
 
 ## Tests
 
