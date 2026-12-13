@@ -7,7 +7,8 @@
     "build": "vite build",
     "start": "node --env-file-if-exists=.env server.js",
     "test": "node --test test/*.test.js",
-    "package:windows": "node scripts/package-windows.mjs"
+    "package:windows": "node scripts/package-windows.mjs",
+    "package:macos": "node scripts/package-macos.mjs"
   },
   "repository": {
     "type": "git",

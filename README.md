@@ -68,6 +68,19 @@ Der Zeitstempel (`-t`, `--tsaurl`) sorgt dafür, dass die Signatur auch nach Abl
 
 Mit der Signatur zeigt Windows den Namen der herausgebenden Person oder Firma statt „Unbekannter Herausgeber“. SmartScreen warnt bei neuen Zertifikaten trotzdem, bis genug Downloads eine Reputation aufgebaut haben. Das gilt inzwischen auch für EV-Zertifikate. Prüfen lässt sich die Signatur mit `osslsigncode verify -in build/Praxisraum-<version>-Setup.exe` oder unter Windows in den Dateieigenschaften, Reiter „Digitale Signaturen“.
 
+## macOS-Paket
+
+```sh
+npm run package:macos            # Apple-Chip und Intel
+npm run package:macos -- arm64   # nur Apple-Chip
+```
+
+baut in `build/` je eine ZIP-Datei mit `Praxisraum.app` für Macs mit Apple-Chip (`macos-arm64`) und mit Intel-Prozessor (`macos-x64`), ab macOS 13.5. Das Skript läuft auch unter Linux. Es lädt Node.js für macOS von nodejs.org, prüft die Prüfsumme und installiert die Laufzeitabhängigkeiten mit den macOS-Binärdateien (`sharp`). Das Symbol wird aus `windows/praxisraum.ico` erzeugt.
+
+Ein Doppelklick auf die App öffnet ein Terminal-Fenster, in dem Praxisraum im Profil `local` läuft, und danach den Browser. Schließen des Fensters beendet Praxisraum, ein zweiter Start öffnet nur den Browser. Das Startprogramm ist dasselbe wie unter Windows ([`windows/launcher.mjs`](windows/launcher.mjs)). Die Daten liegen in `~/Library/Application Support/Praxisraum/Daten`, der Serverschlüssel in `…/Schluessel`, die Einstellungen in `…/praxisraum.env`. Notfallbefehle: `/Applications/Praxisraum.app/Contents/Resources/Praxisraum.command reset-mfa lisa`. Hinweise für Anwenderinnen und Anwender stehen in [`macos/LIESMICH.txt`](macos/LIESMICH.txt).
+
+**Nicht signiert.** Die App ist weder mit einer Apple-Entwickler-ID signiert noch von Apple beglaubigt (notarisiert). macOS blockiert sie deshalb nach dem Herunterladen. Freigeben lässt sie sich einmalig mit `xattr -dr com.apple.quarantine /Applications/Praxisraum.app`. Für eine Weitergabe an Praxen braucht es eine Mitgliedschaft im Apple Developer Program, eine Signatur mit „Developer ID Application“ und die Beglaubigung durch Apple; beides lässt sich nachrüsten. Das Paket ist bisher nur unter Linux zusammengestellt und geprüft (Aufbau, Architektur der Binärdateien, Startprogramm mit nachgestelltem macOS), noch nicht auf einem echten Mac gestartet.
+
 ## Tests
 
 ```sh

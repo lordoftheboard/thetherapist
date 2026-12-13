@@ -38,6 +38,13 @@ SERVER IM PRAXISNETZ (für Gruppenpraxen)
   Browser. Die Schritt-für-Schritt-Anleitung mit Zertifikat, Firewall und
   Einrichtung der Arbeitsplätze steht in PRAXISNETZ.txt im Installationsordner.
 
+DOKUMENTVORSCHAU FÜR OFFICE-DATEIEN (empfohlen)
+  PDF, Bilder (auch HEIC) und Text zeigt die Vorschau in der Patientenakte
+  immer. Für Word, Excel, PowerPoint und OpenDocument in voller Darstellung
+  LibreOffice installieren (kostenlos, de.libreoffice.org); Praxisraum
+  findet es im üblichen Installationsordner automatisch. Ohne LibreOffice
+  gibt es für Word, .xlsx und .ods eine vereinfachte Ansicht.
+
 TEXTERKENNUNG FÜR ANAMNESE-SCANS (optional)
   Tesseract OCR mit den Sprachen Deutsch und Englisch installieren und den
   Ordner von tesseract.exe in die PATH-Variable aufnehmen.
