@@ -211,8 +211,8 @@ dialog p + p { margin-top: 12px; }
 .patientPage { display: grid; gap: 16px; }
 .backLink { display: inline-flex; align-items: center; gap: 4px; width: fit-content; color: var(--primary-dark); font-size: 13px; font-weight: 600; }
 .backLink:hover,.patientLink:hover,.appointmentLink:hover,.patientDetails a:hover { text-decoration: underline; }
-.patientSummary { padding: 20px; }
-.patientSummaryHead { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.patientSummary { padding: 0 20px 20px; margin-top: -16px; border-top: 0; border-radius: 0 0 var(--radius) var(--radius); }
+.patientSummaryHead { position: sticky; top: 0; z-index: 3; padding: 16px 20px; border-radius: var(--radius) var(--radius) 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .patientSummaryHead .avatar { width: 58px; height: 58px; font-size: 18px; }
 .patientSummaryHead > div { flex: 1; min-width: 130px; overflow-wrap: anywhere; }
 .patientSummaryHead p,.patientDetails dt { color: var(--muted); font-size: 12px; }
@@ -294,7 +294,7 @@ dialog.therapyNotesFullscreen { inset: 0; margin: 0; width: 100%; max-width: non
 
 .therapyEntryActions { display: flex; flex-wrap: wrap; gap: 7px; }
 .therapyLayout[data-sidebar-pinned='false'] { grid-template-columns: minmax(0,1fr) 44px; column-gap: 0; }
-.patientSidebarDock { position: sticky; top: 12px; min-width: 0; z-index: 2; }
+.patientSidebarDock { position: sticky; top: calc(var(--patient-header-height, 0px) + 12px); min-width: 0; z-index: 2; }
 .patientSidebarRail { display: grid; justify-items: center; gap: 4px; padding: 5px 0; }
 .patientSidebarToolbar { padding: 8px; display: flex; justify-content: flex-end; }
 .patientSidebar[hidden] { display: none; }
@@ -355,6 +355,7 @@ dialog.therapyNotesFullscreen { inset: 0; margin: 0; width: 100%; max-width: non
 .bookingSlot:disabled { background: #f5f4f8; cursor: default; opacity: 1; }
 .patientSidebarHead { flex-wrap: wrap; }
 .timelineHead { flex-wrap: wrap; }
+.therapyHistory .therapyEntry[id], .inlineNewEntry { scroll-margin-block-start: calc(var(--patient-header-height, 0px) + 16px); }
 .timelineActions { display: flex; flex-wrap: wrap; gap: 7px; }
 .questionnaireWorkspace { display: grid; gap: 14px; }
 .questionnaireWorkspace > .pageHead { margin-bottom: 0; }

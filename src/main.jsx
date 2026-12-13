@@ -634,6 +634,17 @@ function galleryGroups(patientId,entries,photos){
 }
 function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,edit,bookAppointment,openInvoice,upload,uploadPhoto,removePhoto,saveEntry,removePatient,removeEntry,removeSessionPhoto,working,photoVersion}){
   const [fullscreenSidebar,setFullscreenSidebar]=useState(null);
+  const patientHeader=useRef(null);
+  useEffect(()=>{
+    const header=patientHeader.current;
+    if(!header)return;
+    const page=header.parentElement;
+    const update=()=>page.style.setProperty('--patient-header-height',header.offsetHeight+'px');
+    update();
+    const observer=new ResizeObserver(update);
+    observer.observe(header);
+    return ()=>observer.disconnect();
+  },[patient?.id]);
   const [sidebarPinned,setSidebarPinned]=useState(false);
   const [sidebarHover,setSidebarHover]=useState(false);
   const [sidebarOpened,setSidebarOpened]=useState(false);
@@ -781,13 +792,13 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
 
   return <div className="patientPage">
     <a className="backLink" href="#patients"><ChevronLeft size={17}/> Alle Patienten</a>
-    <section className="panel patientSummary">
-      <div className="patientSummaryHead">
+    <header ref={patientHeader} className="panel patientSummaryHead">
         {profilePhotoUrl?<button type="button" className="profilePhotoTrigger" aria-label="Profilfoto ansehen" onClick={event=>openPhoto(event,'profile')}><Avatar name={patient.name} photo={profilePhotoUrl}/></button>:<Avatar name={patient.name}/>}
         <div><h1>{patient.name}</h1><p>{patient.number?'Patientennummer '+patientNumberLabel(patient.number)+' · ':''}Aufgenommen am {short(patient.date)}</p></div>
         <button className="outline" onClick={()=>edit('patients',patient)}>Stammdaten bearbeiten</button>
         {canDeletePatient(data,patient.id)&&<button type="button" className="outline danger" disabled={working} onClick={()=>removePatient(patient)}><Trash2 size={16}/> Patient löschen</button>}
-      </div>
+    </header>
+    <section className="panel patientSummary">
       <dl className="patientDetails">
         <div><dt>Telefon</dt><dd>{patient.phone?<a href={'tel:'+patient.phone}>{patient.phone}</a>:'—'}</dd></div>
         <div><dt>E-Mail</dt><dd>{patient.email?<a href={'mailto:'+patient.email}>{patient.email}</a>:'—'}</dd></div>
