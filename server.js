@@ -15,6 +15,7 @@ import {openRegistry} from './db/registry.js';
 import {tenantPool,records as recordStore,RevisionConflictError,settings,secrets,patientPhotos,sessionPhotos,anamnesisScans,shipments,smsJobs} from './db/tenant.js';
 import {publicUser} from './db/registry.js';
 import {audit} from './db/audit.js';
+import {rates} from './db/billing.js';
 import {hashPassword,verifyPassword,passwordProblem} from './auth/passwords.js';
 import {verifyCode} from './auth/totp.js';
 import {roles,can} from './auth/roles.js';
@@ -436,6 +437,8 @@ app.get('/api/data',(req,res)=>{
   const smsStatus=shipments.statusByAppointment(req.db);
   data.patients=data.patients.map(p=>({...p,photo:photos.has(p.id)}));
   data.appointments=data.appointments.map(a=>({...a,smsStatus:smsStatus.get(a.id)}));
+  data.treatmentRates=can(req.user.role,'clinical')?rates.list(req.db).filter(rate=>Object.hasOwn(therapyTypes,rate.therapy))
+    .map(({therapy,duration,starts})=>({therapy,duration,starts})):[];
   data.sessionPhotos=sessionPhotos.list(req.db);
   data.anamnesisScans=anamnesisScans.list(req.db);
   if(!can(req.user.role,'clinical')){

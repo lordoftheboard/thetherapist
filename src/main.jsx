@@ -513,7 +513,7 @@ function App(){
       <header className="topbar"><div className="crumb"><button className="iconBtn menuToggle" aria-label="Menü öffnen" onClick={()=>setMenu(true)}><Menu size={22}/></button>
         <span>Praxis</span><ChevronRight size={14}/><b>{nav.find(item=>item[0]===page)?.[1]}</b></div><div className="topActions"><button className="searchButton" aria-label="Patienten suchen" onClick={()=>{setQuery('');setSearch(true);}}><Search size={17}/><span>Suche …</span><kbd>⌘ K</kbd></button><button className="iconBtn bell" aria-label="Erinnerungen öffnen" onClick={()=>navigate('reminders')}><Bell size={20}/><i/></button></div></header>
       <main>
-        {page==='account'?<AccountPage api={api} account={account} onChanged={()=>load(false)}/>:page==='users'?<UsersPage api={api} Dialog={Dialog} account={account} notify={notify}/>:page==='receipts'?<PaymentReceipts api={api} Dialog={Dialog} patients={data.patients}/>:page==='mail'?<SentMail api={api} Dialog={Dialog}/>:page==='tariffs'?<TariffSettings api={api} today={today}/>:page==='questionnaire'?<QuestionnaireBuilder api={api}/>:page==='patients'&&patientId&&patientView==='zahlungen'?<PatientPayments key={patientId} api={api} patientId={patientId} revision={data.invoices} openInvoice={item=>setModal({invoice:{...item,displayStatus:invoicePaymentStatus(item,item)}})}/>:page==='patients'&&patientId?<PatientPage billing={account.permissions.includes('billing')} clinical={account.permissions.includes('clinical')} key={protocolAppointment?protocolAppointment.id:patientId} protocolAppointment={protocolAppointment} patient={activePatient} data={data} refresh={refresh} edit={edit} bookAppointment={id=>{setError('');setModal({booking:id});}} openInvoice={item=>setModal({invoice:item})}
+        {page==='account'?<AccountPage api={api} account={account} onChanged={()=>load(false)}/>:page==='users'?<UsersPage api={api} Dialog={Dialog} account={account} notify={notify}/>:page==='receipts'?<PaymentReceipts api={api} Dialog={Dialog} patients={data.patients}/>:page==='mail'?<SentMail api={api} Dialog={Dialog}/>:page==='tariffs'?<TariffSettings api={api} today={today} onSaved={refresh}/>:page==='questionnaire'?<QuestionnaireBuilder api={api}/>:page==='patients'&&patientId&&patientView==='zahlungen'?<PatientPayments key={patientId} api={api} patientId={patientId} revision={data.invoices} openInvoice={item=>setModal({invoice:{...item,displayStatus:invoicePaymentStatus(item,item)}})}/>:page==='patients'&&patientId?<PatientPage billing={account.permissions.includes('billing')} clinical={account.permissions.includes('clinical')} key={protocolAppointment?protocolAppointment.id:patientId} protocolAppointment={protocolAppointment} patient={activePatient} data={data} refresh={refresh} edit={edit} bookAppointment={id=>{setError('');setModal({booking:id});}} openInvoice={item=>setModal({invoice:item})}
           saveEntry={savePatientEntry} removePatient={confirmPatientDeletion} removeInvoiceDraft={confirmInvoiceDraftDeletion}
           removeEntry={item=>{setError('');setModal({confirm:{type:item.type,id:item.id,title:item.kind==='session'?'Behandlung vom '+short(item.date):item.title}});}}
           removeSessionPhoto={id=>perform(async()=>{await api('session-photos/'+id,'DELETE');await refresh();},()=>notify('Foto entfernt.'))}
@@ -721,7 +721,7 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
   const invoices=data.invoices.filter(item=>item.patient===patient.id).sort(compareInvoicesDescending);
   const invoiced=invoicedSessionIds(invoices,patient.id);
   const draftSessions=draftSessionIds(invoices,patient.id);
-  const entryProps={patientName:patient.name,saveEntry,removeEntry,upload,uploadPhoto,working,openPhoto,invoiced,draftSessions,setFullscreenSidebar};
+  const entryProps={patientName:patient.name,treatmentRates:data.treatmentRates||[],saveEntry,removeEntry,upload,uploadPhoto,working,openPhoto,invoiced,draftSessions,setFullscreenSidebar};
   const durations=new Map();
   for(const item of documentation){
     if(!isDocumentedSession(item,patient.id,today)||invoiced.has(item.id))continue;
@@ -886,9 +886,28 @@ function PatientSidebarList({title,icon:Icon,items,empty,onOpen,action}){
     </li>)}</ul>:<p className="empty">{empty}</p>}
   </section>;
 }
-function TherapyEntry({item,patientName,saveEntry,removeEntry,upload,uploadPhoto,working,finish,invoiced,draftSessions,attachments=[],onViewResponse,onViewHistory,openPhoto,questionnaireActions,setFullscreenSidebar}){
+function treatmentOptions(rates,date){
+  const options=new Map();
+  for(const {therapy,duration,starts} of rates){
+    if(starts>date)continue;
+    if(!options.has(therapy))options.set(therapy,new Set());
+    options.get(therapy).add(duration);
+  }
+  return options;
+}
+function withTreatmentRate(entry,options){
+  const therapy=[entry.therapy,defaultTherapyType,...options.keys()].find(type=>options.has(type))||'';
+  const durations=options.get(therapy);
+  const duration=durations?.has(entry.duration)?entry.duration:sessionDurations.find(value=>durations?.has(value));
+  return {...entry,therapy,duration};
+}
+function TherapyEntry({item,patientName,treatmentRates,saveEntry,removeEntry,upload,uploadPhoto,working,finish,invoiced,draftSessions,attachments=[],onViewResponse,onViewHistory,openPhoto,questionnaireActions,setFullscreenSidebar}){
   const [details,setDetails]=useState(!item.id);
-  const [draft,setDraft]=useState(()=>item.kind==='session'&&!item.id?{...sessionStart(),...item,duration:defaultSessionDuration}:item);
+  const [draft,setDraft]=useState(()=>{
+    if(item.kind!=='session'||item.id)return item;
+    const entry={...sessionStart(),duration:defaultSessionDuration,...item};
+    return withTreatmentRate(entry,treatmentOptions(treatmentRates,entry.date));
+  });
   const savedDraft=useRef(draft);
   function discardChanges(){
     setDraft(savedDraft.current);
@@ -920,6 +939,12 @@ function TherapyEntry({item,patientName,saveEntry,removeEntry,upload,uploadPhoto
   }
   const isFinding=item.type==='findings';
   const session=item.kind==='session';
+  const options=session?treatmentOptions(treatmentRates,draft.date):new Map();
+  const therapy=draft.therapy??defaultTherapyType;
+  const durations=options.get(therapy);
+  const hasRate=durations?.has(draft.duration);
+  const existingSelection=item.id&&draft.date===item.date&&therapy===(item.therapy||defaultTherapyType)&&draft.duration===item.duration;
+  const missingRate=session&&!hasRate&&!existingSelection;
   const deleteBlocked=item.kind==='session'&&(invoiced.has(item.id)?'Bereits verrechnet':draftSessions.has(item.id)?'Im Rechnungsentwurf':null);
   const kind=documentationKinds[item.kind];
   const Icon=kind?.icon||(isFinding?FileText:CalendarDays);
@@ -947,6 +972,7 @@ function TherapyEntry({item,patientName,saveEntry,removeEntry,upload,uploadPhoto
     </ul>;
   const discardDisabled=working||(!finish&&draft===savedDraft.current&&!pendingPhotos.length);
   function saveDraft(complete=false){
+    if(missingRate)return;
     saveEntry(item.type,{...draft,complete},saved=>{
       savedDraft.current=saved;
       setDraft(saved);
@@ -980,15 +1006,25 @@ function TherapyEntry({item,patientName,saveEntry,removeEntry,upload,uploadPhoto
     </div>;
   const entryDetails=<div className="formGrid recordForm inlineDetails">
       {isFinding&&item.kind!=='session'&&<label>Titel<input required value={draft.title} onChange={event=>change('title',event.target.value)}/></label>}
-      <label>Datum<input type="date" required value={draft.date} onChange={event=>change('date',event.target.value)}/></label>
+      <label>Datum<input type="date" required value={draft.date} onChange={event=>{
+        const date=event.target.value;
+        setDraft(previous=>session?withTreatmentRate({...previous,date},treatmentOptions(treatmentRates,date)):{...previous,date});
+      }}/></label>
       {session&&<label>Uhrzeit<input type="time" required={!item.id} value={draft.time||''} onChange={event=>change('time',event.target.value)}/></label>}
-      {item.kind==='session'&&<label>Dauer<select aria-label="Dauer" value={draft.duration??''} onChange={event=>change('duration',Number(event.target.value))}>
-        <option value="" disabled>Nicht erfasst</option>
-        {sessionDurations.map(duration=><option key={duration} value={duration}>{duration} min</option>)}
-      </select></label>}
-      {item.kind==='session'&&<label>Therapieart<select value={draft.therapy||defaultTherapyType} onChange={event=>change('therapy',event.target.value)}>
-        {Object.entries(therapyTypes).map(([key,label])=><option key={key} value={key}>{label}</option>)}
-      </select></label>}
+      {session&&<>
+        <label>Therapieart<select value={options.has(therapy)?therapy:''} disabled={!options.size} onChange={event=>{
+          const therapy=event.target.value;
+          setDraft(previous=>withTreatmentRate({...previous,therapy},options));
+        }}>
+          {!options.has(therapy)&&<option value="" disabled>{therapyTypes[therapy]||'Therapieart auswählen'}</option>}
+          {Object.entries(therapyTypes).filter(([key])=>options.has(key)).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+        </select></label>
+        <label>Dauer<select value={hasRate?draft.duration:''} disabled={!durations?.size} onChange={event=>change('duration',Number(event.target.value))}>
+          {!hasRate&&<option value="" disabled>{draft.duration?draft.duration+' min (ohne Tarif)':'Dauer auswählen'}</option>}
+          {sessionDurations.filter(duration=>durations?.has(duration)).map(duration=><option key={duration} value={duration}>{duration} min</option>)}
+        </select></label>
+        {!hasRate&&<p className="hint">{options.size?'Für diese Kombination gibt es am Behandlungstag keinen Tarif.':'Für diesen Behandlungstag sind keine Tarife hinterlegt.'}</p>}
+      </>}
       {(!isFinding||item.kind==='session')&&<label className="checkbox"><input type="checkbox" checked={!!draft.houseVisit} onChange={event=>change('houseVisit',event.target.checked)}/> Hausbesuch</label>}
       {!isFinding&&<>
         <label>Uhrzeit<input type="time" required value={draft.time} onChange={event=>change('time',event.target.value)}/></label>
@@ -1014,8 +1050,8 @@ function TherapyEntry({item,patientName,saveEntry,removeEntry,upload,uploadPhoto
       {!fullscreen&&<button type="button" className="outline small" aria-haspopup="dialog" onClick={()=>setNotesExpanded(true)}>
         <Maximize size={16}/> Im Vollbild öffnen
       </button>}
-      <button type={fullscreen?'button':'submit'} className="primary small" disabled={working} onClick={fullscreen?()=>saveFullscreen(false):undefined}>Speichern</button>
-      {session&&item.planned&&draft.date<=today&&<button type={fullscreen?'button':'submit'} value="complete" onClick={fullscreen?()=>saveFullscreen(true):undefined} className="outline small" disabled={working}>Als Behandlung dokumentieren</button>}
+      <button type={fullscreen?'button':'submit'} className="primary small" disabled={working||missingRate} onClick={fullscreen?()=>saveFullscreen(false):undefined}>Speichern</button>
+      {session&&item.planned&&draft.date<=today&&<button type={fullscreen?'button':'submit'} value="complete" onClick={fullscreen?()=>saveFullscreen(true):undefined} className="outline small" disabled={working||missingRate}>Als Behandlung dokumentieren</button>}
       <button type="button" className="outline small" disabled={discardDisabled} onClick={()=>{discardChanges();if(fullscreen)closeNotes();}}>Verwerfen</button>
       {photoActions}
       {item.id&&<>
@@ -1068,7 +1104,7 @@ function TherapyEntry({item,patientName,saveEntry,removeEntry,upload,uploadPhoto
           <h2>Änderungen speichern?</h2>
           <p>Wähle, wie du mit dem Entwurf fortfahren möchtest.</p>
           <div className="dialogActions">
-            <button type="button" className="primary small" disabled={working} onClick={()=>saveFullscreen(false)}>Speichern</button>
+            <button type="button" className="primary small" disabled={working||missingRate} onClick={()=>saveFullscreen(false)}>Speichern</button>
             <button type="button" className="outline small" disabled={working} onClick={()=>{discardChanges();closeNotes();}}>Verwerfen</button>
             <button autoFocus type="button" className="outline small" onClick={continueEditing}>Weiter bearbeiten</button>
           </div>

@@ -6,7 +6,7 @@ import {formatCents} from './banking.jsx';
 const rateTypes={...therapyTypes,[houseVisitType]:houseVisitLabel};
 const dateLabel=date=>date.split('-').reverse().join('.');
 
-export function TariffSettings({api,today}){
+export function TariffSettings({api,today,onSaved}){
   const defaults={therapy:'physio',duration:30,starts:today,amount:''};
   const [form,setForm]=useState(defaults);
   const [rates,setRates]=useState(null);
@@ -26,6 +26,7 @@ export function TariffSettings({api,today}){
           const saved=await api('billing/rates','POST',form);
           setRates(previous=>[saved,...(previous||[]).filter(rate=>rate.id!==saved.id)].sort((a,b)=>b.starts.localeCompare(a.starts)||a.therapy.localeCompare(b.therapy)||a.duration-b.duration));
           setForm(defaults);
+          await onSaved();
         }catch(cause){setError(cause.message);}
         finally{setSaving(false);}
       }}>
