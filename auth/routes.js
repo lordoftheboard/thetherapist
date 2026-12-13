@@ -45,7 +45,7 @@ const rules=[
   ['*',/^\/patients\/[^/]+\/pdf-password$/,'billing'],
   // Dokumente in der Akte enthalten oft Befunde und Verlauf: klinisch.
   ['*',/^\/patients\/[^/]+\/documents$/,'clinical'],
-  ['*',/^\/documents\/[^/]+$/,'clinical'],
+  ['*',/^\/documents\/[^/]+(?:\/preview)?$/,'clinical'],
   // Der Import legt Patienten an und schreibt Akten: nur die Praxisleitung.
   ['*',/^\/imports(?:\/[^/]+(?:\/(?:patients|documents))?)?$/,'settings'],
   ['*',/^\/mail\//,'billing'],
