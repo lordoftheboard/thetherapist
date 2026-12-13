@@ -9,7 +9,7 @@ import {PatientDocuments,PatientImport} from './documents.jsx';
 import {patientNumberLabel} from '../payment-qr.js';
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Download, NotebookText, ClipboardPen, SwitchCamera, MessagesSquare, ClipboardList, Lightbulb, Landmark, Activity, ArrowRight, Bell, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, LayoutDashboard, LogOut, Mail, Menu, Plus, Receipt, Search, Settings, Users, X, MoveUpRight, CircleHelp, PanelTop, Upload, Tags, Trash2, UserCog, KeyRound} from 'lucide-react';
+import {Download, NotebookText, ClipboardPen, SwitchCamera, MessagesSquare, ClipboardList, Lightbulb, Landmark, Activity, ArrowRight, Bell, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, LayoutDashboard, LogOut, Mail, Menu, Plus, Receipt, Search, Settings, Users, X, MoveUpRight, CircleHelp, PanelTop, Pin, PinOff, Upload, Tags, Trash2, UserCog, KeyRound} from 'lucide-react';
 import '@fontsource/inter/latin-400.css';
 import '@fontsource/inter/latin-500.css';
 import '@fontsource/inter/latin-600.css';
@@ -623,6 +623,25 @@ function galleryGroups(patientId,entries,photos){
   return [...groups.values()].filter(group=>group.photos.length).sort((a,b)=>order(b.item,a.item));
 }
 function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,edit,bookAppointment,openInvoice,upload,uploadPhoto,removePhoto,saveEntry,removePatient,removeEntry,removeSessionPhoto,working,photoVersion}){
+  const [sidebarPinned,setSidebarPinned]=useState(false);
+  const [sidebarHover,setSidebarHover]=useState(false);
+  const [sidebarOpened,setSidebarOpened]=useState(false);
+  const [sidebarFocus,setSidebarFocus]=useState(false);
+  const sidebarRef=useRef(null);
+  const sidebarOpen=sidebarPinned||sidebarHover||sidebarOpened||sidebarFocus;
+  const sidebarSections=[
+    ...(clinical?[[Camera,'Sitzungsfotos'],[FileText,'Dokumente'],[ClipboardList,'Befunde']]:[]),
+    [CalendarDays,'Termine'],[Receipt,'Rechnungen'],...(billing?[[Landmark,'Zahlungseingänge']]:[])
+  ];
+  function closeSidebar(){
+    setSidebarHover(false);
+    setSidebarOpened(false);
+    setSidebarFocus(false);
+  }
+  function showSidebarSection(label){
+    setSidebarOpened(true);
+    requestAnimationFrame(()=>sidebarRef.current?.querySelector('[aria-label="'+label+'"]')?.scrollIntoView({block:'nearest'}));
+  }
   const [newKind,setNewKind]=useState(protocolAppointment?'session':null);
   const newEntry=useRef(null);
   useEffect(()=>{
@@ -709,7 +728,7 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
         {patient.photo&&<button className="iconBtn danger" aria-label="Foto entfernen" disabled={working} onClick={()=>removePhoto(patient.id)}><Trash2 size={17}/></button>}
       </div>
     </section>
-    <div className="therapyLayout">
+    <div className="therapyLayout" data-sidebar-pinned={sidebarPinned}>
       <div className="therapyMain">
         {clinical?<section className="panel">
           <PatientQuestionnaires patient={patient} api={api} Dialog={Dialog} onRefresh={refresh}>
@@ -745,7 +764,34 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
           <div className="inlineNewEntry"><TherapyEntry key={therapyEntryId(detail)} item={detail} {...entryProps}/></div>
         </section>}
       </div>
-      <aside className="patientSidebar" aria-label="Patientenübersicht">
+      <div className="patientSidebarDock"
+        onPointerEnter={event=>{if(event.pointerType==='mouse')setSidebarHover(true);}}
+        onPointerLeave={()=>setSidebarHover(false)}
+        onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget)){setSidebarFocus(false);setSidebarOpened(false);}}}
+        onKeyDown={event=>{if(event.key==='Escape'&&!sidebarPinned&&!event.defaultPrevented){
+          sidebarRef.current?.parentElement.querySelector('.patientSidebarRail button')?.focus();
+          closeSidebar();
+        }}}>
+        {!sidebarPinned&&<div className="patientSidebarRail panel" role="group" aria-label="Bereiche der Patientenübersicht">
+          {sidebarSections.map(([Icon,label])=><button type="button" className="iconBtn" key={label} title={label} aria-label={label}
+            aria-controls="patient-sidebar" aria-expanded={sidebarOpen} onClick={()=>showSidebarSection(label)}><Icon size={19}/></button>)}
+        </div>}
+      <aside ref={sidebarRef} id="patient-sidebar" className="patientSidebar" aria-label="Patientenübersicht"
+        hidden={!sidebarOpen} onFocus={()=>setSidebarFocus(true)}>
+        <div className="panel patientSidebarToolbar">
+          <button type="button" className="outline small" aria-pressed={sidebarPinned} onClick={()=>{
+            setSidebarPinned(!sidebarPinned);
+            if(sidebarPinned){
+              closeSidebar();
+              requestAnimationFrame(()=>sidebarRef.current?.parentElement.querySelector('.patientSidebarRail button')?.focus());
+            }
+          }}>{sidebarPinned?<PinOff size={16}/>:<Pin size={16}/>}
+            {sidebarPinned?'Fixierung lösen':'Übersicht fixieren'}</button>
+          {!sidebarPinned&&<button type="button" className="iconBtn" aria-label="Patientenübersicht schließen" onClick={()=>{
+            sidebarRef.current?.parentElement.querySelector('.patientSidebarRail button')?.focus();
+            closeSidebar();
+          }}><X size={17}/></button>}
+        </div>
       {clinical&&<section className="panel sessionGallery" aria-label="Sitzungsfotos">
         <div className="panelHead"><h2>Sitzungsfotos</h2><Camera size={19}/></div>
         {photoGroups.length?photoGroups.map(({item,photos})=><section className="galleryGroup" key={item.type+item.id}>
@@ -782,6 +828,7 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
       </section>
       {billing&&<PatientReceiptSidebar patientId={patient.id} receipts={invoiceSummary?.receipts} error={invoiceSummaryError}/>}
       </aside>
+      </div>
     </div>
     {activePhoto&&<PhotoViewer photos={viewerPhotos} activeId={activePhoto} onChange={setActivePhoto} onClose={closePhoto}/>}
   </div>;

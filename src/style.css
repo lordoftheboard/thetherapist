@@ -283,6 +283,25 @@ dialog p + p { margin-top: 12px; }
 .therapyNotesLabel { display: grid; gap: 6px; font-size: 12px; font-weight: 600; }
 .therapyNotesLabel textarea { width: 100%; min-width: 0; resize: vertical; padding: 10px 12px; border: 1px solid #e5e0f0; border-radius: 8px; background: #fdfcff; color: #24233a; line-height: 1.5; font-size: 14px; }
 .therapyEntryActions { display: flex; flex-wrap: wrap; gap: 7px; }
+.therapyLayout[data-sidebar-pinned='false'] { grid-template-columns: minmax(0,1fr) 44px; column-gap: 8px; }
+.patientSidebarDock { position: sticky; top: 12px; min-width: 0; z-index: 2; }
+.patientSidebarRail { display: grid; justify-items: center; gap: 4px; padding: 5px 0; }
+.patientSidebarToolbar { padding: 8px; display: flex; justify-content: flex-end; }
+.patientSidebar[hidden] { display: none; }
+[data-sidebar-pinned='false'] .patientSidebar {
+  position: absolute;
+  top: 0;
+  right: 100%;
+  width: min(340px, calc(100vw - 80px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  padding: 8px;
+  background: #f7f8fb;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 30px #231b3e30;
+}
+[data-sidebar-pinned='true'] .patientSidebarDock { position: relative; top: auto; }
 .patientSidebar { display: grid; gap: 16px; min-width: 0; }
 .galleryGroup { padding: 12px 14px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .galleryGroup time { display: block; margin: 3px 0 8px; font-size: 11px; color: var(--muted); }
