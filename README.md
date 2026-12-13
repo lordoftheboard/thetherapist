@@ -146,7 +146,9 @@ Die Anbindungen sind gegen eine Nachbildung der APIs getestet, noch nicht mit ec
 
 ## Dokumente und Import von Patientenordnern
 
-In jeder Patientenakte gibt es den Bereich „Dokumente“ für beliebige Dateien (Befunde, Bilder, Word-Dateien …). Bilder und PDFs öffnen sich im Browser, andere Dateien werden heruntergeladen.
+In jeder Patientenakte gibt es den Bereich „Dokumente“ für beliebige Dateien (Befunde, Bilder, Word-Dateien …). Ein Klick auf den Dateinamen öffnet die Vorschau direkt in der Akte, ohne Herunterladen; mit den Pfeiltasten ← und → blättert man zum vorigen oder nächsten Dokument.
+
+Die Vorschau zeigt PDF, Bilder (auch HEIC vom iPhone, TIFF, BMP) und Text immer. Für Word, Excel, PowerPoint, OpenDocument, Pages, Numbers und Keynote in voller Darstellung sollte auf dem Rechner, auf dem Praxisraum läuft, [LibreOffice](https://de.libreoffice.org/download/download/) installiert sein (kostenlos; wird automatisch gefunden, sonst `PRAXISRAUM_SOFFICE=/pfad/zu/soffice` setzen). Ohne LibreOffice gibt es am Mac die Quick-Look-Vorschau, sonst eine vereinfachte Textansicht für Word, OpenDocument, Excel (.xlsx/.ods) und RTF; nur für wenige Formate (z. B. PowerPoint unter Windows) bleibt dann nur der Download.
 
 Bestehende Unterlagen lassen sich unter „Einstellungen“ → „Patientenordner importieren“ übernehmen. Gewählt wird ein lokaler Ordner mit einem Unterordner je Patient:
 

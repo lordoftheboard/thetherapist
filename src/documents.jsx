@@ -3,6 +3,7 @@
 import React,{useEffect,useMemo,useState} from 'react';
 import {FileText, FolderInput, Image as ImageIcon, Trash2, Upload, Download, Undo2} from 'lucide-react';
 import {parseFolderName,matchPatients,skipReason,maxDocumentBytes} from '../patient-import.js';
+import {DocumentViewer} from './document-viewer.jsx';
 
 const berlinDate=time=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(time);
 const shortDate=value=>value?new Intl.DateTimeFormat('de-AT',{day:'2-digit',month:'2-digit',year:'numeric'}).format(new Date(value)):'—';
@@ -20,8 +21,9 @@ function sendFile(api,path,file,params){
   return api(path+'?'+query,'POST',new Blob([file],{type:'application/octet-stream'}));
 }
 
-export function PatientDocuments({api,patientId}){
+export function PatientDocuments({api,patientId,Dialog}){
   const [documents,setDocuments]=useState(null), [busy,setBusy]=useState(false), [error,setError]=useState(''), [confirm,setConfirm]=useState(null);
+  const [viewing,setViewing]=useState(null);
   const load=()=>api('patients/'+encodeURIComponent(patientId)+'/documents').then(setDocuments).catch(cause=>setError(cause.message));
   useEffect(()=>{load();},[patientId]);
   async function upload(event){
@@ -57,17 +59,18 @@ export function PatientDocuments({api,patientId}){
       return <li key={item.id}>
         <Icon size={18} aria-hidden="true"/>
         <div className="documentName">
-          {item.inline?<a href={url} target="_blank" rel="noreferrer">{base}</a>:<a href={url} download={base}>{base}</a>}
+          <button type="button" className="documentOpen" onClick={()=>setViewing(documents.indexOf(item))} title="Ansehen">{base}</button>
           <small>{folder&&folder+' · '}{shortDate(item.modified||item.created)} · {fileSize(item.size)}{item.imported?' · importiert':''}</small>
         </div>
         {confirm===item.id
           ?<span className="documentConfirm"><button type="button" className="outline small danger" disabled={busy} onClick={()=>remove(item.id)}>Löschen</button><button type="button" className="outline small" onClick={()=>setConfirm(null)}>Behalten</button></span>
           :<span className="documentActions">
-            {item.inline&&<a className="iconBtn" href={url+'?download'} download={base} aria-label={base+' herunterladen'}><Download size={15}/></a>}
+            <a className="iconBtn" href={url+'?download'} download={base} aria-label={base+' herunterladen'}><Download size={15}/></a>
             <button type="button" className="iconBtn danger" disabled={busy} aria-label={base+' löschen'} onClick={()=>setConfirm(item.id)}><Trash2 size={15}/></button>
           </span>}
       </li>;
     })}</ul>:<p className="empty">Noch keine Dokumente. Lade Befunde, Bilder oder Schriftverkehr hoch.</p>}
+    {viewing!==null&&documents?.[viewing]&&<DocumentViewer documents={documents} index={viewing} onIndex={setViewing} Dialog={Dialog} onClose={()=>setViewing(null)}/>}
   </section>;
 }
 
