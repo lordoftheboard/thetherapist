@@ -71,6 +71,9 @@ test('Rechnung enthält QR-Code und Zahlungsreferenz; Bankabgleich erkennt die R
   const session = (await api.post('/api/records/findings', {patient: patient.id, kind: 'session', date: '2026-01-05', time: '09:00', duration: 45, therapy: 'physio', notes: 'Behandlung'})).data;
   const draft = (await api.post('/api/records/invoices', {patient: patient.id, title: 'Therapie', date: today, status: 'Entwurf', sessionIds: [session.id]})).data;
 
+  const unbilledBeforeIssue = (await api.get('/api/billing/unbilled')).data.rows.find(item => item.id === patient.id);
+  assert.deepEqual(unbilledBeforeIssue?.sessionIds, [session.id]);
+
   const draftPdf = await pdfText((await api.get('/api/invoices/' + draft.id + '/pdf')).data);
   const draftReference = patientNumberLabel(patient.number);
   assert.match(draftPdf.text, new RegExp('Bitte unbedingt folgende Zahlungsreferenz verwenden:\\s+' + draftReference));
@@ -86,6 +89,8 @@ test('Rechnung enthält QR-Code und Zahlungsreferenz; Bankabgleich erkennt die R
   assert.equal(signedDraft.images, 2, 'Entwurf mit QR-Code und Unterschrift');
 
   const issued = (await api.post('/api/invoices/' + draft.id + '/issue')).data;
+  const unbilledAfterIssue = (await api.get('/api/billing/unbilled')).data.rows;
+  assert.ok(!unbilledAfterIssue.some(item => item.id === patient.id));
   const reference = patientNumberLabel(patient.number) + ' ' + issued.number;
   const pdf = await pdfText((await api.get('/api/invoices/' + issued.id + '/pdf')).data);
   assert.match(pdf.text, new RegExp('Bitte unbedingt folgende Zahlungsreferenz verwenden:\\s+' + reference));

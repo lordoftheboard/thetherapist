@@ -402,6 +402,10 @@ function App(){
       notify({issue:'Rechnung ausgestellt.',cancel:'Beleg storniert.',credit:'Gutschrift ausgestellt.'}[action]);
     });
   }
+  function confirmInvoiceDraftDeletion(invoice){
+    setError('');
+    setModal({invoice,invoiceAction:'delete'});
+  }
   function confirmPatientDeletion(item){
     setError('');
     setModal({confirm:{type:'patients',id:item.id,title:item.name}});
@@ -410,7 +414,7 @@ function App(){
     perform(async()=>{await api('records/'+type+'/'+id,'DELETE');await refresh();},()=>{
       setModal(null);
       if(type==='patients'&&patientId===id)navigate('patients');
-      notify(type==='patients'?'Patientenakte gelöscht.':'Eintrag gelöscht.');
+      notify({patients:'Patientenakte gelöscht.',invoices:'Rechnungsentwurf gelöscht.'}[type]||'Eintrag gelöscht.');
     });
   }
   function upload(event,id,type){
@@ -510,7 +514,7 @@ function App(){
         <span>Praxis</span><ChevronRight size={14}/><b>{nav.find(item=>item[0]===page)?.[1]}</b></div><div className="topActions"><button className="searchButton" aria-label="Patienten suchen" onClick={()=>{setQuery('');setSearch(true);}}><Search size={17}/><span>Suche …</span><kbd>⌘ K</kbd></button><button className="iconBtn bell" aria-label="Erinnerungen öffnen" onClick={()=>navigate('reminders')}><Bell size={20}/><i/></button></div></header>
       <main>
         {page==='account'?<AccountPage api={api} account={account} onChanged={()=>load(false)}/>:page==='users'?<UsersPage api={api} Dialog={Dialog} account={account} notify={notify}/>:page==='receipts'?<PaymentReceipts api={api} Dialog={Dialog} patients={data.patients}/>:page==='mail'?<SentMail api={api} Dialog={Dialog}/>:page==='tariffs'?<TariffSettings api={api} today={today}/>:page==='questionnaire'?<QuestionnaireBuilder api={api}/>:page==='patients'&&patientId&&patientView==='zahlungen'?<PatientPayments key={patientId} api={api} patientId={patientId} revision={data.invoices} openInvoice={item=>setModal({invoice:{...item,displayStatus:invoicePaymentStatus(item,item)}})}/>:page==='patients'&&patientId?<PatientPage billing={account.permissions.includes('billing')} clinical={account.permissions.includes('clinical')} key={protocolAppointment?protocolAppointment.id:patientId} protocolAppointment={protocolAppointment} patient={activePatient} data={data} refresh={refresh} edit={edit} bookAppointment={id=>{setError('');setModal({booking:id});}} openInvoice={item=>setModal({invoice:item})}
-          saveEntry={savePatientEntry} removePatient={confirmPatientDeletion}
+          saveEntry={savePatientEntry} removePatient={confirmPatientDeletion} removeInvoiceDraft={confirmInvoiceDraftDeletion}
           removeEntry={item=>{setError('');setModal({confirm:{type:item.type,id:item.id,title:item.kind==='session'?'Behandlung vom '+short(item.date):item.title}});}}
           removeSessionPhoto={id=>perform(async()=>{await api('session-photos/'+id,'DELETE');await refresh();},()=>notify('Foto entfernt.'))}
           upload={upload} uploadPhoto={uploadPhoto} working={working} photoVersion={photoVersion}
@@ -523,7 +527,7 @@ function App(){
             onDelete={item=>{setError('');setModal({confirm:{type:'appointments',id:item.id,title:'Termin vom '+short(item.date)+' um '+item.time+' Uhr'}});}}/>
           <div className="dashboardBilling">
             <OutstandingCard items={outstanding} error={outstandingError} api={api} onImport={refresh}/>
-            <UnbilledServices api={api} revision={data} createInvoice={item=>edit('invoices',{patient:item.id,sessionIds:item.sessionIds})}/>
+            <UnbilledServices api={api} revision={data} openInvoice={invoice=>setModal({invoice})} createInvoice={item=>edit('invoices',{patient:item.id,sessionIds:item.sessionIds})}/>
           </div>
         </>:<>
           <div className="pageHead"><div><h1>{nav.find(item=>item[0]===page)?.[1]}</h1><p>{{calendar:'Plane die Termine deiner Praxis.',patients:'Verwalte Patientenakten und Kontaktdaten.',findings:'Dokumentiere Befunde und Therapieverläufe.',invoices:'Behalte Rechnungen und Zahlungen im Blick.',reminders:'Verwalte SMS-Erinnerungen für geplante Termine.',settings:'Verwalte Integrationen für deine Praxis.'}[page]}</p></div>{actionLabels[page]&&<button className="primary" onClick={()=>edit(actionType)}><Plus size={18}/>{actionLabels[page]}</button>}</div>
@@ -576,13 +580,15 @@ function App(){
           payable={invoice.status==='Offen'&&!hasCredit&&!['Bezahlt','Gutgeschrieben'].includes(invoice.displayStatus)}
           onPaid={async()=>{setModal(current=>current?.invoice?.id===invoice.id?{...current,invoice:{...current.invoice,displayStatus:'Bezahlt'}}:current);notify('Kartenzahlung erfolgreich. Die Rechnung ist bezahlt.');await refresh();}}/>}
         {modal.invoiceAction?<div className="invoiceActionConfirm">
-          <p>{{issue:'Rechnung verbindlich ausstellen? Sie erhält eine Rechnungsnummer und wird für Änderungen gesperrt.',cancel:'Diesen Beleg verbindlich stornieren? Die Nummer bleibt vergeben.',credit:'Eine Gutschrift über den gesamten Rechnungsbetrag mit eigener Nummer ausstellen?'}[modal.invoiceAction]}</p>
+          <p>{{delete:'Rechnungsentwurf dauerhaft löschen? Die zugehörigen Behandlungen sind danach wieder für eine neue Rechnung auswählbar.',issue:'Rechnung verbindlich ausstellen? Sie erhält eine Rechnungsnummer und wird für Änderungen gesperrt.',cancel:'Diesen Beleg verbindlich stornieren? Die Nummer bleibt vergeben.',credit:'Eine Gutschrift über den gesamten Rechnungsbetrag mit eigener Nummer ausstellen?'}[modal.invoiceAction]}</p>
           <div className="dialogActions">
             <button type="button" className="outline" disabled={working} onClick={()=>{setError('');setModal({invoice});}}>Abbrechen</button>
-            <button type="button" className="primary" disabled={working} onClick={()=>applyInvoiceAction(invoice,modal.invoiceAction)}>{{issue:'Jetzt ausstellen',cancel:'Storno bestätigen',credit:'Gutschrift ausstellen'}[modal.invoiceAction]}</button>
+            <button type="button" className={modal.invoiceAction==='delete'?'primary dangerFill':'primary'} disabled={working}
+              onClick={()=>modal.invoiceAction==='delete'?remove('invoices',invoice.id):applyInvoiceAction(invoice,modal.invoiceAction)}>{{delete:'Entwurf löschen',issue:'Jetzt ausstellen',cancel:'Storno bestätigen',credit:'Gutschrift ausstellen'}[modal.invoiceAction]}</button>
           </div>
         </div>:<div className="dialogActions invoiceDetailActions">
           {draftInvoice&&<button type="button" className="outline" onClick={()=>edit('invoices',invoice)}>Bearbeiten</button>}
+          {draftInvoice&&<button type="button" className="outline danger" onClick={()=>confirmInvoiceDraftDeletion(invoice)}>Entwurf löschen</button>}
           {draftInvoice&&<button type="button" className="primary" onClick={()=>setModal({...modal,invoiceAction:'issue'})}>Rechnung ausstellen</button>}
           {correctable&&<button type="button" className="outline danger" onClick={()=>setModal({...modal,invoiceAction:'cancel'})}>Stornieren</button>}
           {correctable&&!invoice.creditFor&&<button type="button" className="outline" onClick={()=>setModal({...modal,invoiceAction:'credit'})}>Gutschrift erstellen</button>}
@@ -632,7 +638,7 @@ function galleryGroups(patientId,entries,photos){
   }
   return [...groups.values()].filter(group=>group.photos.length).sort((a,b)=>order(b.item,a.item));
 }
-function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,edit,bookAppointment,openInvoice,upload,uploadPhoto,removePhoto,saveEntry,removePatient,removeEntry,removeSessionPhoto,working,photoVersion}){
+function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,edit,bookAppointment,openInvoice,removeInvoiceDraft,upload,uploadPhoto,removePhoto,saveEntry,removePatient,removeEntry,removeSessionPhoto,working,photoVersion}){
   const [fullscreenSidebar,setFullscreenSidebar]=useState(null);
   const patientHeader=useRef(null);
   useEffect(()=>{
@@ -777,12 +783,15 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
         {invoices.length?<div className="relatedRows">{invoices.map(item=>{
           const payment=invoiceSummary?.invoices.find(invoice=>invoice.id===item.id);
           const displayStatus=invoicePaymentStatus(item,payment);
-          return <button key={item.id} className="patientRow patientInvoiceRow" onClick={()=>openInvoice({...item,displayStatus})}>
+          return <div key={item.id} className="patientInvoiceActions"><button type="button" className="patientRow patientInvoiceRow" onClick={()=>openInvoice({...item,displayStatus})}>
             <span className="patientInvoiceTitle">{!isDraftInvoice(item)&&((item.creditFor?'Gutschrift ':'')+item.number+' · ')}{item.title}</span>
             <span className="patientInvoiceAmount"><Status value={invoiceState(item)}/>{isIssuedInvoice(item)&&!item.creditFor&&<Status value={displayStatus}/>} {money(item.amount)}
               {displayStatus==='Teilbezahlt'&&<small>{formatCents(payment.openCents)} offen</small>}
             </span>
-          </button>;
+          </button>
+          {isDraftInvoice(item)&&<button type="button" className="outline small danger" disabled={working} aria-haspopup="dialog"
+            onClick={()=>removeInvoiceDraft(item)}><Trash2 size={15}/> Entwurf löschen</button>}
+          </div>;
         })}</div>:<p className="empty">Keine Rechnungen vorhanden.</p>}
         <PatientPdfPassword key={patient.id} api={api} patientId={patient.id} practice={data.settings.practiceName||''}/>
       </section>

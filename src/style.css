@@ -455,6 +455,9 @@ button.markableImage { cursor: crosshair; touch-action: manipulation; }
 .patientBalance dt,.patientBalance p { color: var(--muted); font-size: 11px; }
 .patientBalance dd { margin: 4px 0 0; font-size: clamp(13px,2vw,17px); font-weight: 700; overflow-wrap: anywhere; }
 .patientBalance p { margin-top: 6px; }
+.patientInvoiceActions { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; border-top: 1px solid var(--border); }
+.patientInvoiceActions .patientInvoiceRow { flex: 1 1 140px; min-width: 0; border-top: 0; }
+.patientInvoiceActions > .danger { margin-block: 4px; }
 .patientInvoiceRow .patientInvoiceTitle { margin-left: 0; white-space: normal; font-size: 13px; font-weight: 600; color: inherit; }
 .patientInvoiceRow .patientInvoiceAmount { display: grid; justify-items: end; gap: 4px; }
 .patientInvoiceRow .patientInvoiceAmount .status { font-size: 10px; }

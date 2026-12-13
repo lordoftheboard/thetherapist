@@ -1,4 +1,4 @@
-import {draftSessionIds,invoicedSessionIds,isDocumentedSession} from './invoice-units.js';
+import {invoicedSessionIds,isDocumentedSession} from './invoice-units.js';
 import {defaultTherapyType} from './tariff-types.js';
 import {sessionPricer,TariffError} from './tariffs.js';
 
@@ -50,8 +50,7 @@ export function registerBillingSchedule(app,{records,setting,set,today,timestamp
       const sessions=byPatient.get(patient.id);
       if(!sessions?.length)continue;
       const billed=invoicedSessionIds(invoices,patient.id);
-      const drafted=draftSessionIds(invoices,patient.id);
-      const remaining=sessions.filter(session=>!billed.has(session.id)&&!drafted.has(session.id));
+      const remaining=sessions.filter(session=>!billed.has(session.id));
       if(!remaining.length)continue;
       const next=nextByPatient.get(patient.id);
       const target=rule.mode==='five'?5:10;

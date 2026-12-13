@@ -1,3 +1,4 @@
+import {isDraftInvoice} from '../invoice-units.js';
 import React,{useEffect,useState} from 'react';
 import {therapyTypes} from '../tariff-types.js';
 import {formatCents} from './banking.jsx';
@@ -48,7 +49,7 @@ export function BillingScheduleSettings({api}){
   </section>;
 }
 
-export function UnbilledServices({api,revision,createInvoice}){
+export function UnbilledServices({api,revision,createInvoice,openInvoice}){
   const [data,setData]=useState(null);
   const [error,setError]=useState('');
   useEffect(()=>{
@@ -66,7 +67,12 @@ export function UnbilledServices({api,revision,createInvoice}){
       {data&&data.rule.mode!=='all'&&<p>{data.rule.mode==='amount'?'Ab '+formatCents(data.rule.thresholdCents):rules[data.rule.mode]}</p>}
     </div></div>
     {error?<p role="alert" className="error">{error}</p>:!data?<p className="empty" role="status">Leistungen werden geladen …</p>:data.rows.length?
-      <ul className="unbilledPatientList">{data.rows.map(item=><li key={item.id}>
+      <ul className="unbilledPatientList">{data.rows.map(item=>{
+        const drafts=revision.invoices.filter(invoice=>invoice.patient===item.id&&isDraftInvoice(invoice)
+          &&invoice.sessionIds?.some(id=>item.sessionIds.includes(id)));
+        const reserved=new Set(drafts.flatMap(invoice=>invoice.sessionIds));
+        const available=item.sessionIds.filter(id=>!reserved.has(id));
+        return <li key={item.id}>
         <div>
           <a className="patientLink" href={'#patients/'+item.id}>{item.name}</a>
           <ul className="unbilledTypes">{item.groups.map(group=><li key={group.therapy+'-'+group.duration}>{group.count} × {therapyTypes[group.therapy]||group.therapy} · {group.duration?group.duration+' Min.':'Dauer fehlt'}</li>)}</ul>
@@ -74,7 +80,12 @@ export function UnbilledServices({api,revision,createInvoice}){
           {item.missingRates>0&&<small>{item.missingRates===1?'Für eine Einheit fehlt ein Tarif.':'Für '+item.missingRates+' Einheiten fehlen Tarife.'}</small>}
           {item.totalCents>0&&<small>{item.missingRates?'Bewertete Leistungen ':'Betrag '}{formatCents(item.totalCents)}</small>}
         </div>
-        <button type="button" className="outline small" onClick={()=>createInvoice(item)}>Rechnung erstellen</button>
-      </li>)}</ul>:<p className="empty">Keine Leistungen für den eingestellten Abrechnungsrhythmus.</p>}
+        <div className="sectionActions">
+          {drafts.map((invoice,index)=><button key={invoice.id} type="button" className="outline small" onClick={()=>openInvoice(invoice)}>
+            {drafts.length>1?'Entwurf '+(index+1)+' öffnen':'Entwurf öffnen'}
+          </button>)}
+          {!!available.length&&<button type="button" className="outline small" onClick={()=>createInvoice({...item,sessionIds:available})}>Rechnung erstellen</button>}
+        </div>
+      </li>;})}</ul>:<p className="empty">Keine Leistungen für den eingestellten Abrechnungsrhythmus.</p>}
   </section>;
 }
