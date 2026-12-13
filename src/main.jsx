@@ -671,18 +671,16 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
     requestAnimationFrame(()=>sidebarRef.current?.querySelector('[aria-label="'+label+'"]')?.scrollIntoView({block:'nearest'}));
   }
   const [newKind,setNewKind]=useState(protocolAppointment?'session':null);
+  const [treatmentAppointment,setTreatmentAppointment]=useState(protocolAppointment);
   const newEntry=useRef(null);
   useEffect(()=>{
-    if(protocolAppointment)newEntry.current?.scrollIntoView({block:'start'});
-  },[protocolAppointment?.id]);
+    if(treatmentAppointment)newEntry.current?.scrollIntoView({block:'start'});
+  },[treatmentAppointment]);
   function closeNewEntry(){
     setNewKind(null);
+    setTreatmentAppointment(undefined);
     if(protocolAppointment)location.hash=patientUrl(patient.id);
   }
-  const [selectedEntry,setSelectedEntry]=useState(null);
-  useEffect(()=>{
-    if(selectedEntry) focusTherapyEntry(selectedEntry);
-  },[selectedEntry]);
   const [activePhoto,setActivePhoto]=useState(null);
   const photoTrigger=useRef(null);
   const {data:invoiceSummary,error:invoiceSummaryError}=usePatientInvoiceSummary(api,patient?.id,data);
@@ -698,11 +696,22 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
 
   const sidebarAppointments=[...upcoming,...past];
   const photoGroups=galleryGroups(patient.id,[...documentation,...sidebarAppointments],data.sessionPhotos||[]);
-  const detail=sidebarAppointments.find(item=>therapyEntryId(item)===selectedEntry);
-  function openEntry(item){
-    const id=therapyEntryId(item);
-    if(document.getElementById(id)) focusTherapyEntry(id);
-    else setSelectedEntry(id);
+  function openAppointmentTreatment(appointment){
+    if(!clinical||appointment.cancelled){
+      edit('appointments',appointment);
+      return;
+    }
+    const treatment=documentation.find(item=>item.kind==='session'&&item.date===appointment.date&&item.time===appointment.time);
+    if(treatment){
+      focusTherapyEntry(therapyEntryId(treatment));
+      return;
+    }
+    if(newKind){
+      newEntry.current?.scrollIntoView({block:'start'});
+      return;
+    }
+    setTreatmentAppointment(appointment);
+    setNewKind('session');
   }
   const profilePhotoUrl=patient.photo?'/api/photo/'+patient.id+'?v='+photoVersion:undefined;
   const viewerPhotos=activePhoto==='profile'
@@ -775,8 +784,8 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
         </section>):<p className="empty">Noch keine Fotos zu Behandlungen. Lade ein Foto direkt beim passenden Eintrag hoch.</p>}
       </section>}
       {clinical&&<PatientDocuments key={patient.id} api={api} patientId={patient.id} Dialog={Dialog}/>}
-      {clinical&&<PatientSidebarList title="Befunde" icon={FileText} items={findings} empty="Keine Befunde vorhanden." onOpen={openEntry}/>}
-      <PatientSidebarList title="Termine" icon={CalendarDays} items={sidebarAppointments} empty="Keine Termine vorhanden." onOpen={openEntry}
+      {clinical&&<PatientSidebarList title="Befunde" icon={FileText} items={findings} empty="Keine Befunde vorhanden." onOpen={item=>focusTherapyEntry(therapyEntryId(item))}/>}
+      <PatientSidebarList title="Termine" icon={CalendarDays} items={sidebarAppointments} empty="Keine Termine vorhanden." onOpen={openAppointmentTreatment}
         action={<button className="primary small" onClick={()=>bookAppointment(patient.id)}><CalendarDays size={15}/> Neuen Termin vereinbaren</button>}/>
       <section className="panel" aria-label="Rechnungen">
         <div className="panelHead"><h2>Rechnungen</h2><button className="outline small" onClick={()=>edit('invoices',{patient:patient.id})}><Plus size={16}/> Neue Rechnung</button></div>
@@ -840,7 +849,9 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
               </div>
               {newKind&&<div className="inlineNewEntry" ref={newEntry}><TherapyEntry key={newKind} item={{
                 type:'findings',kind:newKind,patient:patient.id,notes:'',
-                ...(newKind!=='session'?{date:today,title:documentationKinds[newKind].label}:protocolAppointment?{date:protocolAppointment.date,time:protocolAppointment.time}:{})
+                ...(newKind!=='session'?{date:today,title:documentationKinds[newKind].label}:treatmentAppointment?{
+                  date:treatmentAppointment.date,time:treatmentAppointment.time,duration:treatmentAppointment.duration,houseVisit:treatmentAppointment.houseVisit
+                }:{})
               }} {...entryProps} finish={closeNewEntry}
                 questionnaireActions={newKind==='anamnesis'&&<div className="anamnesisQuestionnaireActions" role="group" aria-label="Anamnese-Fragebogen">
                   <div className="questionnaireToolbar">{actions}</div>
@@ -856,10 +867,6 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
             </>}
           </PatientQuestionnaires>
         </section>:<section className="panel"><div className="panelHead"><h2>Verlauf</h2></div><p className="empty">Verlauf, Befunde und Anamnese sind für deine Rolle nicht sichtbar.</p></section>}
-        {detail&&<section className="panel" aria-label="Detailansicht">
-          <div className="panelHead"><h2>{detail.type==='findings'?'Befund':'Termin'}</h2><button className="iconBtn" type="button" aria-label="Detailansicht schließen" onClick={()=>setSelectedEntry(null)}><X size={18}/></button></div>
-          <div className="inlineNewEntry"><TherapyEntry key={therapyEntryId(detail)} item={detail} {...entryProps}/></div>
-        </section>}
       </div>
       {fullscreenSidebar?createPortal(sidebar,fullscreenSidebar):sidebar}
     </div>
