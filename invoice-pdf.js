@@ -104,7 +104,6 @@ export function createInvoicePdf(db,invoice,account,{get,setting},{password}={})
     patient:get(db,'patients',invoice.patient),practice:account.name,settings:invoicePresentation(db,account,setting)
   };
   if(!presentation.patient)return null;
-  if(isDraftInvoice(invoice))presentation.settings={...presentation.settings,signature:null};
   const filename=(isDraftInvoice(invoice)?'Rechnungsentwurf':invoice.number).replace(/[^a-zA-Z0-9_-]/g,'-')+'.pdf';
   const payment=paymentDetails(invoice,presentation.patient,presentation.settings);
   const qr=payment?.payload?QRCode.toBuffer(payment.payload,{errorCorrectionLevel:'M',margin:4,scale:8}):Promise.resolve(null);
@@ -121,12 +120,12 @@ export function createInvoicePdf(db,invoice,account,{get,setting},{password}={})
   }));
 }
 
-// Überweisungsangaben für ausgestellte, offene Rechnungen mit IBAN der Praxis.
+// Überweisungsangaben für Entwürfe und Rechnungen mit IBAN der Praxis.
 // Empfänger im QR-Code ist der Kontoinhaber, sonst der Name des Therapeuten.
 export function paymentDetails(invoice,patient,settings){
   if(!settings.iban||invoice.creditFor||invoice.status==='Storniert')return null;
-  const reference=isDraftInvoice(invoice)?'':paymentReference(patient,invoice);
-  const payload=isDraftInvoice(invoice)?null:epcPayload({name:settings.accountHolder||settings.name,iban:settings.iban,
+  const reference=paymentReference(patient,isDraftInvoice(invoice)?null:invoice);
+  const payload=epcPayload({name:settings.accountHolder||settings.name,iban:settings.iban,
     cents:Math.round(invoice.amount*100),reference});
   return {reference,payload};
 }
@@ -216,7 +215,7 @@ function renderInvoice(doc,invoice,patient,settings,practice,payment){
     normal();
     if(settings.accountHolder)doc.text('Kontoinhaber: '+settings.accountHolder,left,doc.y+3,{width:textWidth});
     if(payment.reference){
-      doc.text('Zahlungsreferenz: ',left,doc.y+3,{width:textWidth,continued:true});
+      doc.text('Bitte unbedingt folgende Zahlungsreferenz verwenden: ',left,doc.y+3,{width:textWidth,continued:true});
       bold().text(payment.reference);
       normal();
     }

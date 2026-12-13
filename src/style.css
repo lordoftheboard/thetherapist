@@ -721,3 +721,7 @@ dialog.documentViewer .dialogBody { max-height: 92vh; display: flex; flex-direct
 .fullscreenEntryDetails .therapyEntryHead { margin: 0; border-radius: 8px; }
 .fullscreenExitPrompt p { margin: 8px 0 16px; }
 .fullscreenExitPrompt .dialogActions { flex-wrap: wrap; }
+.invoiceSignatureOptions { min-width: 0; display: grid; gap: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
+.invoiceSignatureOptions legend { font-weight: 600; }
+.invoiceSignatureOptions > button { justify-self: start; }
+.invoiceSignatureDrawing { display: grid; gap: 8px; }

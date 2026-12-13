@@ -1,4 +1,24 @@
 import React,{useEffect,useState} from 'react';
+import {SignaturePad} from './signature-pad.jsx';
+
+function signatureImage(strokes){
+  const canvas=document.createElement('canvas');
+  canvas.width=600;
+  canvas.height=170;
+  const context=canvas.getContext('2d');
+  context.strokeStyle='#262137';
+  context.lineWidth=2.2;
+  context.lineCap='round';
+  context.lineJoin='round';
+  for(const stroke of strokes){
+    if(stroke.length<2)continue;
+    context.beginPath();
+    context.moveTo(4+stroke[0].x*592,4+stroke[0].y*162);
+    for(const point of stroke.slice(1))context.lineTo(4+point.x*592,4+point.y*162);
+    context.stroke();
+  }
+  return canvas.toDataURL('image/png');
+}
 
 function readImage(file){
   return new Promise((resolve,reject)=>{
@@ -12,6 +32,8 @@ function readImage(file){
 export function InvoiceSettings({api,onSaved}){
   const [form,setForm]=useState(null);
   const [assets,setAssets]=useState({});
+  const [drawingSignature,setDrawingSignature]=useState(false);
+  const [strokes,setStrokes]=useState([]);
   const [revision,setRevision]=useState(0);
   const [working,setWorking]=useState(false);
   const [error,setError]=useState('');
@@ -33,12 +55,16 @@ export function InvoiceSettings({api,onSaved}){
         try{
           const source=await readImage(file);
           setAssets(previous=>({...previous,[key]:source}));
+          if(key==='signature'){
+            setDrawingSignature(false);
+            setStrokes([]);
+          }
         }catch(cause){setError(cause.message);}
         finally{setWorking(false);}
       }}/></label>
       {image&&<div className="invoiceSignature">
         <img src={image} alt={label}/>
-        <button type="button" className="outline small" disabled={working} onClick={()=>{setAssets(previous=>({...previous,[key]:null}));setSaved(false);}}>{label} entfernen</button>
+        <button type="button" className="outline small" disabled={working} onClick={()=>{setAssets(previous=>({...previous,[key]:null}));setSaved(false);}}>{key==='signature'?'Unterschrift entfernen':label+' entfernen'}</button>
       </div>}
     </React.Fragment>;
   }
@@ -63,7 +89,24 @@ export function InvoiceSettings({api,onSaved}){
       <label>Kontoinhaber<input maxLength={70} placeholder={form.name} value={form.accountHolder||''} onChange={event=>change('accountHolder',event.target.value)}/>
         <small className="hint">Für den QR-Code zur Überweisung. Leer lassen, wenn das Konto auf den Namen des Therapeuten läuft. Banken prüfen den Empfängernamen.</small></label>
       <label>Grußformel<textarea rows={2} maxLength={500} value={form.greeting} onChange={event=>change('greeting',event.target.value)}/></label>
-      {assetField('signature','Eingescannte Unterschrift',4,form.hasSignature)}
+      <fieldset className="invoiceSignatureOptions">
+        <legend>Unterschrift auf Rechnungen</legend>
+        {assetField('signature','Unterschrift hochladen',4,form.hasSignature)}
+        {drawingSignature?<div className="invoiceSignatureDrawing">
+          <p className="hint">Mit Maus, Stift oder Finger unterschreiben.</p>
+          <SignaturePad strokes={strokes} onChange={setStrokes} disabled={working}/>
+          <div className="sectionActions">
+            <button type="button" className="outline small" disabled={working||!strokes.some(stroke=>stroke.length>1)} onClick={()=>{
+              const signature=signatureImage(strokes);
+              setAssets(previous=>({...previous,signature}));
+              setSaved(false);
+              setDrawingSignature(false);
+              setStrokes([]);
+            }}>Unterschrift übernehmen</button>
+            <button type="button" className="outline small" disabled={working} onClick={()=>{setDrawingSignature(false);setStrokes([]);}}>Abbrechen</button>
+          </div>
+        </div>:<button type="button" className="outline small" disabled={working} onClick={()=>setDrawingSignature(true)}>Direkt unterschreiben</button>}
+      </fieldset>
       {assetField('logo','Praxislogo',1,form.hasLogo)}
       <div className="sectionActions"><button className="primary" disabled={working}>Rechnungseinstellungen speichern</button></div>
       {saved&&<p role="status">Rechnungseinstellungen gespeichert.</p>}

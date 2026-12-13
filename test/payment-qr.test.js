@@ -1,6 +1,7 @@
 import {test, before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {startServer, client, createPractice, tempDir, cleanup} from './helpers.js';
+import {paymentDetails} from '../invoice-pdf.js';
 import {epcPayload, paymentReference, patientNumberLabel, patientNumbersIn} from '../payment-qr.js';
 
 const password = 'sehr-geheimes-passwort';
@@ -71,16 +72,26 @@ test('Rechnung enthält QR-Code und Zahlungsreferenz; Bankabgleich erkennt die R
   const draft = (await api.post('/api/records/invoices', {patient: patient.id, title: 'Therapie', date: today, status: 'Entwurf', sessionIds: [session.id]})).data;
 
   const draftPdf = await pdfText((await api.get('/api/invoices/' + draft.id + '/pdf')).data);
-  assert.doesNotMatch(draftPdf.text, /Zahlungsreferenz/);
-  assert.equal(draftPdf.images, 0, 'Entwurf ohne QR-Code');
+  const draftReference = patientNumberLabel(patient.number);
+  assert.match(draftPdf.text, new RegExp('Bitte unbedingt folgende Zahlungsreferenz verwenden:\\s+' + draftReference));
+  assert.equal(paymentDetails(draft, patient, saved.data).payload.split('\n')[9], draftReference);
+  assert.match(draftPdf.text, /Mit der Banking-App scannen/);
+  assert.equal(draftPdf.images, 1, 'Entwurf mit QR-Code');
+
+  const {default: sharp} = await import('sharp');
+  const signature = await sharp({create: {width: 100, height: 30, channels: 3, background: '#25245a'}}).png().toBuffer();
+  const signedSettings = await api.post('/api/invoice-settings', {...saved.data, signature: 'data:image/png;base64,' + signature.toString('base64')});
+  assert.equal(signedSettings.status, 200);
+  const signedDraft = await pdfText((await api.get('/api/invoices/' + draft.id + '/pdf')).data);
+  assert.equal(signedDraft.images, 2, 'Entwurf mit QR-Code und Unterschrift');
 
   const issued = (await api.post('/api/invoices/' + draft.id + '/issue')).data;
   const reference = patientNumberLabel(patient.number) + ' ' + issued.number;
   const pdf = await pdfText((await api.get('/api/invoices/' + issued.id + '/pdf')).data);
-  assert.match(pdf.text, new RegExp('Zahlungsreferenz:\\s+' + reference));
+  assert.match(pdf.text, new RegExp('Bitte unbedingt folgende Zahlungsreferenz verwenden:\\s+' + reference));
   assert.match(pdf.text, /Kontoinhaber: Lisa Wagner-Huber/);
   assert.match(pdf.text, /Mit der Banking-App scannen/);
-  assert.equal(pdf.images, 1);
+  assert.equal(pdf.images, 2);
 
   // Überweisung von einem unbekannten Konto, nur mit der Referenz aus dem QR-Code.
   const account = await api.post('/api/banking/accounts', {label: 'Giro', bank: 'other', iban: 'AT61 1904 3002 3457 3201'});
