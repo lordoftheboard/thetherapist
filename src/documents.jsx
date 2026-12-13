@@ -2,7 +2,8 @@
 // (Einstellungen → Patientenordner importieren).
 import React,{useEffect,useMemo,useState} from 'react';
 import {FileText, FolderInput, Image as ImageIcon, Trash2, Upload, Download, Undo2} from 'lucide-react';
-import {parseFolderName,matchPatients,skipReason,maxDocumentBytes} from '../patient-import.js';
+import {parseFolderName,matchPatients,skipReason,maxDocumentBytes,isPhotoFile} from '../patient-import.js';
+import {isTextDocument} from '../history-blocks.js';
 import {DocumentViewer} from './document-viewer.jsx';
 
 const berlinDate=time=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(time);
@@ -96,6 +97,7 @@ export function groupFiles(files,patients){
 
 export function PatientImport({api,patients,onImported}){
   const [selection,setSelection]=useState(null), [progress,setProgress]=useState(null), [report,setReport]=useState(null);
+  const [extract,setExtract]=useState(false);
   const [history,setHistory]=useState([]), [error,setError]=useState(''), [undoing,setUndoing]=useState(null), [confirmUndo,setConfirmUndo]=useState(null);
   const loadHistory=()=>api('imports').then(setHistory).catch(cause=>setError(cause.message));
   useEffect(()=>{loadHistory();},[]);
@@ -103,6 +105,9 @@ export function PatientImport({api,patients,onImported}){
   const chosen=useMemo(()=>selection?.groups.filter(group=>group.include)||[],[selection]);
   const unresolved=chosen.filter(group=>!group.target||(group.target==='new'&&!group.name.trim()));
   const fileCount=chosen.reduce((sum,group)=>sum+group.files.length,0);
+  const chosenFiles=chosen.flatMap(group=>group.files);
+  const photoCount=chosenFiles.filter(item=>isPhotoFile(item.name)).length;
+  const textCount=chosenFiles.filter(item=>isTextDocument(item.name)).length;
 
   function choose(event){
     const files=[...event.target.files];
@@ -114,9 +119,12 @@ export function PatientImport({api,patients,onImported}){
 
   async function run(){
     setError('');
-    const result={created:0,matched:0,uploaded:0,duplicates:0,problems:[]};
+    const result={created:0,matched:0,documents:0,photos:0,entries:0,duplicates:0,unreadable:[],problems:[]};
     setProgress({done:0,total:fileCount});
     let done=0;
+    // Textdokumente zuerst, Fotos zuletzt: Fotos kommen dann zum Verlaufseintrag
+    // desselben Tages, falls der Import einen angelegt hat.
+    const order=item=>isTextDocument(item.name)?0:isPhotoFile(item.name)?2:1;
     try{
       const {id}=await api('imports','POST',{});
       for(const group of chosen){
@@ -132,10 +140,14 @@ export function PatientImport({api,patients,onImported}){
           if(cause.status===423)throw cause;
           continue;
         }
-        for(const {file,name} of group.files){
+        for(const {file,name} of [...group.files].sort((a,b)=>order(a)-order(b))){
           try{
-            const stored=await sendFile(api,'imports/'+id+'/documents',file,{patient,name});
-            if(stored.skipped)result.duplicates++;else result.uploaded++;
+            const stored=await sendFile(api,'imports/'+id+'/documents',file,{patient,name,...(extract?{history:'1'}:{})});
+            if(stored.skipped)result.duplicates++;
+            else if(stored.kind==='photo')result.photos++;
+            else result.documents++;
+            result.entries+=stored.entries||0;
+            if(stored.history==='unreadable')result.unreadable.push(group.folder+'/'+name);
           }catch(cause){
             result.problems.push(group.folder+'/'+name+': '+cause.message);
             if(cause.status===423)throw cause;
@@ -164,7 +176,7 @@ export function PatientImport({api,patients,onImported}){
 
   return <section className="panel patientImport" aria-label="Patientenordner importieren">
     <div className="panelHead"><div className="bankHeading"><span className="metricIcon purple"><FolderInput size={21}/></span><div><h2>Patientenordner importieren</h2>
-      <p>Wähle einen Ordner mit einem Unterordner je Patient, zum Beispiel „Anna Huber“. Alle Dateien darin werden unverändert als Dokumente in die Akte übernommen; fehlende Patienten werden angelegt. Ordner aus iCloud Drive oder Google Drive vorher vollständig auf den Rechner laden.</p></div></div>
+      <p>Wähle einen Ordner mit einem Unterordner je Patient, zum Beispiel „Anna Huber“. Fotos kommen zu den Sitzungsfotos, alle anderen Dateien unverändert zu den Dokumenten der Akte; fehlende Patienten werden angelegt. Ordner aus iCloud Drive oder Google Drive vorher vollständig auf den Rechner laden.</p></div></div>
     </div>
     {error&&<p className="error bankMessage" role="alert">{error}</p>}
     {!selection&&!progress&&<label className="primary upload folderPicker"><FolderInput size={16}/> Ordner wählen
@@ -194,6 +206,13 @@ export function PatientImport({api,patients,onImported}){
       </table></div>:<p className="empty">Keine Patientenordner gefunden. Wähle den Ordner, der die Patientenordner enthält, nicht einen einzelnen Patientenordner.</p>}
       {selection.skipped.length>0&&<details className="importSkipped"><summary>{count(selection.skipped.length,'Datei wird','Dateien werden')} übersprungen</summary>
         <ul>{selection.skipped.map(item=><li key={item.path}>{item.path} – {item.reason}</li>)}</ul></details>}
+      <div className="importOptions">
+        <label className="checkbox"><input type="checkbox" checked={extract} onChange={event=>setExtract(event.target.checked)}/> <span><b>Verlauf extrahieren</b> – Textdokumente (Word, Pages, OpenDocument, RTF, Text) lesen und je Datumsblock einen Verlaufseintrag anlegen</span></label>
+        <p className="hint">{extract
+          ?(textCount?count(textCount,'Textdokument wird','Textdokumente werden')+' gelesen. Ein Block beginnt mit einer Zeile, die mit einem Datum anfängt (z. B. „22.02.2023“); Text davor wird als Vorgeschichte übernommen, ohne Datum wird alles ein Eintrag. Die Einträge erscheinen im Verlauf als „Verlaufsnotiz“ und werden nicht verrechnet. Google Docs vorher als Word-Datei herunterladen.':'In den gewählten Ordnern gibt es keine Textdokumente.')
+          :'Die Dokumente werden nur abgelegt, nicht gelesen.'}
+          {photoCount>0&&' '+count(photoCount,'Foto kommt','Fotos kommen')+' zu den Sitzungsfotos, sortiert nach Aufnahmetag.'}</p>
+      </div>
       {unresolved.length>0&&<p className="error">Bitte für {unresolved.map(group=>group.folder).join(', ')} eine Zuordnung oder einen Namen wählen.</p>}
       <div className="dialogActions">
         <button type="button" className="outline" onClick={()=>setSelection(null)}>Abbrechen</button>
@@ -208,16 +227,17 @@ export function PatientImport({api,patients,onImported}){
     </div>}
 
     {report&&!report.undone&&<div className="importReport" role="status">
-      <p><b>Import abgeschlossen.</b> {count(report.uploaded,'Datei','Dateien')} übernommen. Neu angelegt: {count(report.created,'Patient','Patienten')}, bestehenden Akten zugeordnet: {report.matched}.
+      <p><b>Import abgeschlossen.</b> {count(report.documents,'Dokument','Dokumente')} und {count(report.photos,'Foto','Fotos')} übernommen{extract||report.entries?', '+count(report.entries,'Verlaufseintrag','Verlaufseinträge')+' angelegt':''}. Neu angelegt: {count(report.created,'Patient','Patienten')}, bestehenden Akten zugeordnet: {report.matched}.
         {report.duplicates?' '+count(report.duplicates,'Datei lag','Dateien lagen')+' schon in der Akte und wurde'+(report.duplicates===1?'':'n')+' übersprungen.':''}</p>
+      {report.unreadable.length>0&&<details><summary className="warning">{count(report.unreadable.length,'Textdokument war','Textdokumente waren')} nicht lesbar und {report.unreadable.length===1?'liegt':'liegen'} nur als Dokument in der Akte</summary><ul>{report.unreadable.map(item=><li key={item}>{item}</li>)}</ul></details>}
       {report.problems.length>0&&<details open><summary className="error">{report.problems.length} Fehler</summary><ul>{report.problems.map(problem=><li key={problem}>{problem}</li>)}</ul></details>}
       {report.skipped.length>0&&<details><summary>{report.skipped.length} übersprungene Dateien</summary><ul>{report.skipped.map(item=><li key={item.path}>{item.path} – {item.reason}</li>)}</ul></details>}
     </div>}
-    {report?.undone&&<p className="importReport" role="status">Import rückgängig gemacht: {count(report.undone.documents,'Datei','Dateien')} und {count(report.undone.patients,'Patient','Patienten')} entfernt.
+    {report?.undone&&<p className="importReport" role="status">Import rückgängig gemacht: {count(report.undone.documents,'Dokument','Dokumente')}, {count(report.undone.photos,'Foto','Fotos')}, {count(report.undone.entries,'Verlaufseintrag','Verlaufseinträge')} und {count(report.undone.patients,'Patient','Patienten')} entfernt.
       {report.undone.kept.length?' Behalten, weil dort inzwischen anderes erfasst wurde: '+report.undone.kept.join(', ')+'.':''}</p>}
 
     {history.length>0&&<div className="importHistory"><h3>Bisherige Importe</h3><ul>{history.map(item=><li key={item.id}>
-      <span>{dateTime(item.created)}{item.userName?' · '+item.userName:''} · {count(item.documents,'Datei','Dateien')}, {count(item.patients,'neuer Patient','neue Patienten')}{item.undone?' · rückgängig gemacht':''}</span>
+      <span>{dateTime(item.created)}{item.userName?' · '+item.userName:''} · {count(item.documents,'Dokument','Dokumente')}, {count(item.photos,'Foto','Fotos')}{item.entries?', '+count(item.entries,'Verlaufseintrag','Verlaufseinträge'):''}, {count(item.patients,'neuer Patient','neue Patienten')}{item.undone?' · rückgängig gemacht':''}</span>
       {!item.undone&&(confirmUndo===item.id
         ?<span className="documentConfirm"><button type="button" className="outline small danger" disabled={!!undoing} onClick={()=>undo(item.id)}>Wirklich rückgängig machen</button><button type="button" className="outline small" onClick={()=>setConfirmUndo(null)}>Abbrechen</button></span>
         :<button type="button" className="outline small" disabled={!!undoing||!!progress} onClick={()=>setConfirmUndo(item.id)}><Undo2 size={14}/> Rückgängig</button>)}

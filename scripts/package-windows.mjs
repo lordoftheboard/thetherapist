@@ -24,7 +24,7 @@ const step = text => console.log('\n» ' + text);
 // Node-Version: dieselbe Hauptversion wie die, mit der gebaut wird (node:sqlite).
 const nodeMajor = process.versions.node.split('.')[0];
 // Laufzeitabhängigkeiten des Servers; Oberfläche und Build-Werkzeuge stecken in dist/.
-const runtime = ['csv-parse', 'express', 'heic-convert', 'nodemailer', 'pdfkit', 'qrcode', 'sharp', 'word-extractor'];
+const runtime = ['csv-parse', 'express', 'fflate', 'heic-convert', 'mammoth', 'nodemailer', 'pdfkit', 'qrcode', 'sharp', 'word-extractor'];
 // Dateien und Ordner der Anwendung, die der Server zur Laufzeit braucht.
 const appEntries = [
   ...readdirSync(root).filter(name => name.endsWith('.js') && name !== 'vite.config.js'),

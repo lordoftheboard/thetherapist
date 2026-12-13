@@ -9,7 +9,7 @@ import {PatientDocuments,PatientImport} from './documents.jsx';
 import {patientNumberLabel} from '../payment-qr.js';
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Download, ClipboardPen, SwitchCamera, MessagesSquare, ClipboardList, Lightbulb, Landmark, Activity, ArrowRight, Bell, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, LayoutDashboard, LogOut, Mail, Menu, Plus, Receipt, Search, Settings, Users, X, MoveUpRight, CircleHelp, PanelTop, Upload, Tags, Trash2, UserCog, KeyRound} from 'lucide-react';
+import {Download, NotebookText, ClipboardPen, SwitchCamera, MessagesSquare, ClipboardList, Lightbulb, Landmark, Activity, ArrowRight, Bell, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, LayoutDashboard, LogOut, Mail, Menu, Plus, Receipt, Search, Settings, Users, X, MoveUpRight, CircleHelp, PanelTop, Upload, Tags, Trash2, UserCog, KeyRound} from 'lucide-react';
 import '@fontsource/inter/latin-400.css';
 import '@fontsource/inter/latin-500.css';
 import '@fontsource/inter/latin-600.css';
@@ -600,7 +600,9 @@ function App(){
 const documentationKinds={
   session:{label:'Sitzung',icon:MessagesSquare,color:'mint'},
   anamnesis:{label:'Anamnese',icon:ClipboardList,color:'blue'},
-  diagnosis:{label:'Hypothese/Diagnose',icon:Lightbulb,color:'orange'}
+  diagnosis:{label:'Hypothese/Diagnose',icon:Lightbulb,color:'orange'},
+  // Aus dem Import von Patientenordnern: nicht verrechenbar, keine Sitzung.
+  note:{label:'Verlaufsnotiz',icon:NotebookText,color:'pink'}
 };
 function PatientPage({clinical,patient,protocolAppointment,data,refresh,edit,bookAppointment,openInvoice,upload,uploadPhoto,removePhoto,saveEntry,removePatient,removeEntry,removeSessionPhoto,working,photoVersion}){
   const [newKind,setNewKind]=useState(protocolAppointment?'session':null);
@@ -627,7 +629,7 @@ function PatientPage({clinical,patient,protocolAppointment,data,refresh,edit,boo
   const upcoming=appointments.filter(isUpcoming).sort(order);
   const past=appointments.filter(item=>!isUpcoming(item)).sort((a,b)=>order(b,a));
   const documentation=data.findings.filter(item=>item.patient===patient.id).map(item=>({...item,type:'findings'})).sort((a,b)=>order(b,a)||(b.created||0)-(a.created||0));
-  const findings=documentation.filter(item=>item.kind!=='session');
+  const findings=documentation.filter(item=>item.kind!=='session'&&item.kind!=='note');
 
   const sidebarAppointments=[...upcoming,...past];
   const photoGroups=[...documentation,...sidebarAppointments].sort((a,b)=>order(b,a)).map(item=>({
@@ -834,7 +836,7 @@ function TherapyEntry({item,saveEntry,removeEntry,upload,uploadPhoto,working,fin
         <label className="checkbox"><input type="checkbox" checked={draft.sms} onChange={event=>change('sms',event.target.checked)}/> SMS-Erinnerung</label>
       </>}
     </div>}
-    <label className="therapyNotesLabel">{['anamnesis','diagnosis'].includes(item.kind)?kind?.label:'Therapieanmerkungen'}<textarea rows={6} required={item.kind==='diagnosis'} maxLength={20000} value={draft.notes||''} onChange={event=>change('notes',event.target.value)} placeholder={item.kind==='anamnesis'?'Beschwerden, Vorgeschichte und relevante Angaben …':item.kind==='diagnosis'?'Hypothese oder Diagnose mit Begründung …':'Beobachtungen, Maßnahmen und nächste Schritte …'}/></label>
+    <label className="therapyNotesLabel">{['anamnesis','diagnosis','note'].includes(item.kind)?kind?.label:'Therapieanmerkungen'}<textarea rows={6} required={item.kind==='diagnosis'} maxLength={20000} value={draft.notes||''} onChange={event=>change('notes',event.target.value)} placeholder={item.kind==='anamnesis'?'Beschwerden, Vorgeschichte und relevante Angaben …':item.kind==='diagnosis'?'Hypothese oder Diagnose mit Begründung …':'Beobachtungen, Maßnahmen und nächste Schritte …'}/></label>
     <div className="therapyEntryActions">
       <button className="primary small" disabled={working}>Speichern</button>
       {session&&item.planned&&draft.date<=today&&<button type="submit" value="complete" className="outline small" disabled={working}>Als Sitzung dokumentieren</button>}

@@ -242,6 +242,7 @@ dialog p + p { margin-top: 12px; }
 }
 .therapyEntry[data-tone='mint'] { --entry-accent: #3a9c77; --entry-tint: #edf9f4; --entry-label: #24634d; }
 .therapyEntry[data-tone='blue'] { --entry-accent: #4a80ce; --entry-tint: #eff5ff; --entry-label: #2e548d; }
+.therapyEntry[data-tone='pink'] { --entry-accent: #b05a8a; --entry-tint: #fdf2f8; --entry-label: #7d3a60; }
 .therapyEntry[data-tone='orange'] { --entry-accent: #c08032; --entry-tint: #fff7eb; --entry-label: #815018; }
 .therapyEntry h3 { margin: 3px 0 0; font-size: 15px; }
 .therapyMeta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--muted); font-size: 11px; }
@@ -625,6 +626,11 @@ main section.panel + section.panel:not(.settingsGrid > *) { margin-top: 16px; }
 .importTable input:not([type=checkbox]), .importTable select { width: 100%; min-width: 150px; }
 .importTable small { display: block; margin-top: 3px; font-size: 11px; }
 .importTable small.warning { color: #b4560b; }
+.importOptions { margin: 12px 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: #faf9ff; }
+.importOptions .checkbox { display: flex; align-items: flex-start; gap: 8px; }
+.importOptions .checkbox input { margin-top: 3px; }
+.importOptions .hint { margin: 6px 0 0 24px; font-size: 12px; }
+.importReport summary.warning { color: #b4560b; }
 .importTable tr.excluded td:not(:first-child) { opacity: .45; }
 .importSkipped, .importReport details { margin-top: 10px; font-size: 13px; }
 .importSkipped ul, .importReport ul { max-height: 180px; overflow: auto; color: var(--muted); }
