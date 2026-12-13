@@ -63,6 +63,13 @@ SERVER IM PRAXISNETZ (für Gruppenpraxen)
   den Ruhezustand gehen. Ausführliche Schritte (für Windows geschrieben,
   sinngemäß gleich) stehen in der Anleitung zum Windows-Paket.
 
+DOKUMENTVORSCHAU FÜR OFFICE-DATEIEN (empfohlen)
+  PDF, Bilder (auch HEIC) und Text zeigt die Vorschau in der Patientenakte
+  immer. Für Word, Excel, PowerPoint, Pages, Numbers und Keynote in voller
+  Darstellung LibreOffice installieren (kostenlos, de.libreoffice.org) und
+  in den Ordner Programme legen; Praxisraum findet es dort automatisch.
+  Ohne LibreOffice zeigt der Mac eine Quick-Look-Vorschau der ersten Seite.
+
 TEXTERKENNUNG FÜR ANAMNESE-SCANS (optional)
   Mit Homebrew installieren: brew install tesseract tesseract-lang
 

@@ -26,7 +26,7 @@ const step = text => console.log('\n» ' + text);
 const nodeMajor = process.versions.node.split('.')[0];
 // Node.js 24 läuft ab macOS 13.5.
 const minimumSystem = '13.5';
-const runtime = ['csv-parse', 'express', 'nodemailer', 'pdfkit', 'qrcode', 'sharp'];
+const runtime = ['csv-parse', 'express', 'heic-convert', 'nodemailer', 'pdfkit', 'qrcode', 'sharp', 'word-extractor'];
 const appEntries = [
   ...readdirSync(root).filter(name => name.endsWith('.js') && name !== 'vite.config.js'),
   'auth', 'config', 'crypto', 'db', 'dist', 'payments', 'public/questionnaire'
