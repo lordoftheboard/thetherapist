@@ -8,6 +8,7 @@ import {CardPaymentSettings,CardPayment} from './card-payments.jsx';
 import {PatientDocuments,PatientImport} from './documents.jsx';
 import {patientNumberLabel} from '../payment-qr.js';
 import React,{useCallback,useEffect,useRef,useState} from 'react';
+import {createPortal} from 'react-dom';
 import {createRoot} from 'react-dom/client';
 import {Download, NotebookText, ClipboardPen, SwitchCamera, MessagesSquare, ClipboardList, Lightbulb, Landmark, Activity, ArrowRight, Bell, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, LayoutDashboard, LogOut, Mail, Menu, Plus, Receipt, Search, Settings, Users, X, MoveUpRight, CircleHelp, PanelTop, ChevronFirst, ChevronLast, Pin, PinOff, Upload, Tags, Trash2, UserCog, KeyRound} from 'lucide-react';
 import '@fontsource/inter/latin-400.css';
@@ -75,7 +76,7 @@ function Status({value}){
   const color=['Bezahlt','Ausgestellt','An Anbieter übergeben'].includes(value)?'mint':['Storniert','Versand fehlgeschlagen'].includes(value)?'pink':'orange';
   return <span className={'status '+color}><i/>{value}</span>;
 }
-function Dialog({title,onClose,children,className,onKeyDown}){
+function Dialog({title,onClose,onEscape=onClose,children,className,onKeyDown}){
   const ref=useRef();
   useEffect(()=>{
     const dialog=ref.current;
@@ -84,7 +85,7 @@ function Dialog({title,onClose,children,className,onKeyDown}){
     document.body.style.overflow='hidden';
     return ()=>{document.body.style.overflow=previous;};
   },[]);
-  return <dialog ref={ref} className={className} aria-label={title} onKeyDown={onKeyDown} onCancel={e=>{e.preventDefault();onClose();}} onClick={e=>{if(e.target===ref.current)onClose();}}>
+  return <dialog ref={ref} className={className} aria-label={title} onKeyDown={onKeyDown} onCancel={e=>{e.preventDefault();onEscape();}} onClick={e=>{if(e.target===ref.current)onClose();}}>
     <div className="dialogBody"><div className="dialogHead"><h2>{title}</h2><button aria-label="Schließen" className="iconBtn" onClick={onClose}><X size={20}/></button></div>{children}</div>
   </dialog>;
 }
@@ -632,6 +633,7 @@ function galleryGroups(patientId,entries,photos){
   return [...groups.values()].filter(group=>group.photos.length).sort((a,b)=>order(b.item,a.item));
 }
 function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,edit,bookAppointment,openInvoice,upload,uploadPhoto,removePhoto,saveEntry,removePatient,removeEntry,removeSessionPhoto,working,photoVersion}){
+  const [fullscreenSidebar,setFullscreenSidebar]=useState(null);
   const [sidebarPinned,setSidebarPinned]=useState(false);
   const [sidebarHover,setSidebarHover]=useState(false);
   const [sidebarOpened,setSidebarOpened]=useState(false);
@@ -702,7 +704,7 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
   const invoices=data.invoices.filter(item=>item.patient===patient.id).sort(compareInvoicesDescending);
   const invoiced=invoicedSessionIds(invoices,patient.id);
   const draftSessions=draftSessionIds(invoices,patient.id);
-  const entryProps={saveEntry,removeEntry,upload,uploadPhoto,working,openPhoto,invoiced,draftSessions};
+  const entryProps={saveEntry,removeEntry,upload,uploadPhoto,working,openPhoto,invoiced,draftSessions,setFullscreenSidebar};
   const durations=new Map();
   for(const item of documentation){
     if(!isDocumentedSession(item,patient.id,today)||invoiced.has(item.id))continue;
@@ -711,69 +713,7 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
   }
   const unbilledUnits=[...durations].sort(([first],[second])=>second-first).map(([duration,count])=>count+' × '+(duration?duration+' min':'ohne Dauer')).join(', ')||'0';
 
-  return <div className="patientPage">
-    <a className="backLink" href="#patients"><ChevronLeft size={17}/> Alle Patienten</a>
-    <section className="panel patientSummary">
-      <div className="patientSummaryHead">
-        {profilePhotoUrl?<button type="button" className="profilePhotoTrigger" aria-label="Profilfoto ansehen" onClick={event=>openPhoto(event,'profile')}><Avatar name={patient.name} photo={profilePhotoUrl}/></button>:<Avatar name={patient.name}/>}
-        <div><h1>{patient.name}</h1><p>{patient.number?'Patientennummer '+patientNumberLabel(patient.number)+' · ':''}Aufgenommen am {short(patient.date)}</p></div>
-        <button className="outline" onClick={()=>edit('patients',patient)}>Stammdaten bearbeiten</button>
-        {canDeletePatient(data,patient.id)&&<button type="button" className="outline danger" disabled={working} onClick={()=>removePatient(patient)}><Trash2 size={16}/> Patient löschen</button>}
-      </div>
-      <dl className="patientDetails">
-        <div><dt>Telefon</dt><dd>{patient.phone?<a href={'tel:'+patient.phone}>{patient.phone}</a>:'—'}</dd></div>
-        <div><dt>E-Mail</dt><dd>{patient.email?<a href={'mailto:'+patient.email}>{patient.email}</a>:'—'}</dd></div>
-        <div><dt>Anschrift</dt><dd>{[patient.street,[patient.postcode,patient.city].filter(Boolean).join(' '),patient.country].filter(Boolean).join(', ')||'—'}</dd></div>
-        <div><dt>Geburtsdatum</dt><dd>{short(patient.birth)}</dd></div>
-        <div><dt>Patienten-IBAN</dt><dd>{patient.iban?patient.iban.replace(/.{4}(?=.)/g,'$& '):'—'}</dd></div>
-        <div><dt>SMS-Einwilligung</dt><dd>{patient.sms?'Vorhanden':'Nicht hinterlegt'}</dd></div>
-        <div><dt>E-Mail-Einwilligung für Rechnungen</dt><dd>{allowedRecipients(patient).length?'Vorhanden':'Nicht hinterlegt'}</dd></div>
-      </dl>
-      <PatientBalance data={invoiceSummary} error={invoiceSummaryError} unbilledUnits={unbilledUnits}/>
-      <div className="photoActions">
-        <a className="outline" href={'#patients/'+patient.id+'/zahlungen'}><Receipt size={16}/> Rechnungen und Zahlungen</a>
-        <PhotoCamera disabled={working} onPhoto={file=>uploadPhoto(file,patient.id)}/>
-        <label className="outline upload"><Upload size={17}/> Datei wählen<input type="file" accept="image/*" disabled={working} onChange={e=>upload(e,patient.id)}/></label>
-        {patient.photo&&<button className="iconBtn danger" aria-label="Foto entfernen" disabled={working} onClick={()=>removePhoto(patient.id)}><Trash2 size={17}/></button>}
-      </div>
-    </section>
-    <div className="therapyLayout" data-sidebar-pinned={sidebarPinned}>
-      <div className="therapyMain">
-        {clinical?<section className="panel">
-          <PatientQuestionnaires patient={patient} api={api} Dialog={Dialog} onRefresh={refresh}>
-            {({responses,openResponse,openHistory,actions,details:questionnaireDetails})=><>
-              <div className="panelHead timelineHead">
-                <h2>Verlauf</h2>
-                <div className="timelineActions">
-                  <button className="primary small" disabled={!!newKind} onClick={()=>setNewKind('session')}><MessagesSquare size={16} aria-hidden="true"/> Neue Sitzung</button>
-                  <button className="outline small" disabled={!!newKind} onClick={()=>setNewKind('anamnesis')}><ClipboardList size={16} aria-hidden="true"/> Anamnese erfassen</button>
-                  <button className="outline small" disabled={!!newKind} onClick={()=>setNewKind('diagnosis')}><Lightbulb size={16} aria-hidden="true"/> Hypothese/Diagnose erfassen</button>
-                </div>
-              </div>
-              {newKind&&<div className="inlineNewEntry" ref={newEntry}><TherapyEntry key={newKind} item={{
-                type:'findings',kind:newKind,patient:patient.id,notes:'',
-                ...(newKind!=='session'?{date:today,title:documentationKinds[newKind].label}:protocolAppointment?{date:protocolAppointment.date,time:protocolAppointment.time}:{})
-              }} {...entryProps} finish={closeNewEntry}
-                questionnaireActions={newKind==='anamnesis'&&<div className="anamnesisQuestionnaireActions" role="group" aria-label="Anamnese-Fragebogen">
-                  <div className="questionnaireToolbar">{actions}</div>
-                  {questionnaireDetails}
-                </div>}/></div>}
-              {documentation.length?<ol className="therapyHistory">{documentation.map(item=>{
-                const response=responses.find(value=>value.entry===item.id);
-                return <li key={item.type+item.id}><TherapyEntry item={item} {...entryProps}
-                  attachments={(data.sessionPhotos||[]).filter(photo=>photo.type===item.type&&photo.entry===item.id&&(photo.label||item.kind==='anamnesis'))}
-                  onViewResponse={response?()=>openResponse(response):undefined}
-                  onViewHistory={item.kind==='anamnesis'?()=>openHistory(item.id):undefined}/></li>;
-              })}</ol>:<p className="empty">Im Verlauf sind noch keine Einträge erfasst.</p>}
-            </>}
-          </PatientQuestionnaires>
-        </section>:<section className="panel"><div className="panelHead"><h2>Verlauf</h2></div><p className="empty">Verlauf, Befunde und Anamnese sind für deine Rolle nicht sichtbar.</p></section>}
-        {detail&&<section className="panel" aria-label="Detailansicht">
-          <div className="panelHead"><h2>{detail.type==='findings'?'Befund':'Termin'}</h2><button className="iconBtn" type="button" aria-label="Detailansicht schließen" onClick={()=>setSelectedEntry(null)}><X size={18}/></button></div>
-          <div className="inlineNewEntry"><TherapyEntry key={therapyEntryId(detail)} item={detail} {...entryProps}/></div>
-        </section>}
-      </div>
-      <div className="patientSidebarDock"
+  const sidebar=<div className="patientSidebarDock" data-pinned={sidebarPinned}
         onPointerEnter={event=>{if(event.pointerType==='mouse')setSidebarHover(true);}}
         onPointerLeave={()=>setSidebarHover(false)}
         onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget)){setSidebarFocus(false);setSidebarOpened(false);}}}
@@ -837,7 +777,71 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
       </section>
       {billing&&<PatientReceiptSidebar patientId={patient.id} receipts={invoiceSummary?.receipts} error={invoiceSummaryError}/>}
       </aside>
+      </div>;
+
+  return <div className="patientPage">
+    <a className="backLink" href="#patients"><ChevronLeft size={17}/> Alle Patienten</a>
+    <section className="panel patientSummary">
+      <div className="patientSummaryHead">
+        {profilePhotoUrl?<button type="button" className="profilePhotoTrigger" aria-label="Profilfoto ansehen" onClick={event=>openPhoto(event,'profile')}><Avatar name={patient.name} photo={profilePhotoUrl}/></button>:<Avatar name={patient.name}/>}
+        <div><h1>{patient.name}</h1><p>{patient.number?'Patientennummer '+patientNumberLabel(patient.number)+' · ':''}Aufgenommen am {short(patient.date)}</p></div>
+        <button className="outline" onClick={()=>edit('patients',patient)}>Stammdaten bearbeiten</button>
+        {canDeletePatient(data,patient.id)&&<button type="button" className="outline danger" disabled={working} onClick={()=>removePatient(patient)}><Trash2 size={16}/> Patient löschen</button>}
       </div>
+      <dl className="patientDetails">
+        <div><dt>Telefon</dt><dd>{patient.phone?<a href={'tel:'+patient.phone}>{patient.phone}</a>:'—'}</dd></div>
+        <div><dt>E-Mail</dt><dd>{patient.email?<a href={'mailto:'+patient.email}>{patient.email}</a>:'—'}</dd></div>
+        <div><dt>Anschrift</dt><dd>{[patient.street,[patient.postcode,patient.city].filter(Boolean).join(' '),patient.country].filter(Boolean).join(', ')||'—'}</dd></div>
+        <div><dt>Geburtsdatum</dt><dd>{short(patient.birth)}</dd></div>
+        <div><dt>Patienten-IBAN</dt><dd>{patient.iban?patient.iban.replace(/.{4}(?=.)/g,'$& '):'—'}</dd></div>
+        <div><dt>SMS-Einwilligung</dt><dd>{patient.sms?'Vorhanden':'Nicht hinterlegt'}</dd></div>
+        <div><dt>E-Mail-Einwilligung für Rechnungen</dt><dd>{allowedRecipients(patient).length?'Vorhanden':'Nicht hinterlegt'}</dd></div>
+      </dl>
+      <PatientBalance data={invoiceSummary} error={invoiceSummaryError} unbilledUnits={unbilledUnits}/>
+      <div className="photoActions">
+        <a className="outline" href={'#patients/'+patient.id+'/zahlungen'}><Receipt size={16}/> Rechnungen und Zahlungen</a>
+        <PhotoCamera disabled={working} onPhoto={file=>uploadPhoto(file,patient.id)}/>
+        <label className="outline upload"><Upload size={17}/> Datei wählen<input type="file" accept="image/*" disabled={working} onChange={e=>upload(e,patient.id)}/></label>
+        {patient.photo&&<button className="iconBtn danger" aria-label="Foto entfernen" disabled={working} onClick={()=>removePhoto(patient.id)}><Trash2 size={17}/></button>}
+      </div>
+    </section>
+    <div className="therapyLayout" data-sidebar-pinned={sidebarPinned}>
+      <div className="therapyMain">
+        {clinical?<section className="panel">
+          <PatientQuestionnaires patient={patient} api={api} Dialog={Dialog} onRefresh={refresh}>
+            {({responses,openResponse,openHistory,actions,details:questionnaireDetails})=><>
+              <div className="panelHead timelineHead">
+                <h2>Verlauf</h2>
+                <div className="timelineActions">
+                  <button className="primary small" disabled={!!newKind} onClick={()=>setNewKind('session')}><MessagesSquare size={16} aria-hidden="true"/> Neue Sitzung</button>
+                  <button className="outline small" disabled={!!newKind} onClick={()=>setNewKind('anamnesis')}><ClipboardList size={16} aria-hidden="true"/> Anamnese erfassen</button>
+                  <button className="outline small" disabled={!!newKind} onClick={()=>setNewKind('diagnosis')}><Lightbulb size={16} aria-hidden="true"/> Hypothese/Diagnose erfassen</button>
+                </div>
+              </div>
+              {newKind&&<div className="inlineNewEntry" ref={newEntry}><TherapyEntry key={newKind} item={{
+                type:'findings',kind:newKind,patient:patient.id,notes:'',
+                ...(newKind!=='session'?{date:today,title:documentationKinds[newKind].label}:protocolAppointment?{date:protocolAppointment.date,time:protocolAppointment.time}:{})
+              }} {...entryProps} finish={closeNewEntry}
+                questionnaireActions={newKind==='anamnesis'&&<div className="anamnesisQuestionnaireActions" role="group" aria-label="Anamnese-Fragebogen">
+                  <div className="questionnaireToolbar">{actions}</div>
+                  {questionnaireDetails}
+                </div>}/></div>}
+              {documentation.length?<ol className="therapyHistory">{documentation.map(item=>{
+                const response=responses.find(value=>value.entry===item.id);
+                return <li key={item.type+item.id}><TherapyEntry item={item} {...entryProps}
+                  attachments={(data.sessionPhotos||[]).filter(photo=>photo.type===item.type&&photo.entry===item.id&&(photo.label||item.kind==='anamnesis'))}
+                  onViewResponse={response?()=>openResponse(response):undefined}
+                  onViewHistory={item.kind==='anamnesis'?()=>openHistory(item.id):undefined}/></li>;
+              })}</ol>:<p className="empty">Im Verlauf sind noch keine Einträge erfasst.</p>}
+            </>}
+          </PatientQuestionnaires>
+        </section>:<section className="panel"><div className="panelHead"><h2>Verlauf</h2></div><p className="empty">Verlauf, Befunde und Anamnese sind für deine Rolle nicht sichtbar.</p></section>}
+        {detail&&<section className="panel" aria-label="Detailansicht">
+          <div className="panelHead"><h2>{detail.type==='findings'?'Befund':'Termin'}</h2><button className="iconBtn" type="button" aria-label="Detailansicht schließen" onClick={()=>setSelectedEntry(null)}><X size={18}/></button></div>
+          <div className="inlineNewEntry"><TherapyEntry key={therapyEntryId(detail)} item={detail} {...entryProps}/></div>
+        </section>}
+      </div>
+      {fullscreenSidebar?createPortal(sidebar,fullscreenSidebar):sidebar}
     </div>
     {activePhoto&&<PhotoViewer photos={viewerPhotos} activeId={activePhoto} onChange={setActivePhoto} onClose={closePhoto}/>}
   </div>;
@@ -862,36 +866,99 @@ function PatientSidebarList({title,icon:Icon,items,empty,onOpen,action}){
     </li>)}</ul>:<p className="empty">{empty}</p>}
   </section>;
 }
-function TherapyEntry({item,saveEntry,removeEntry,upload,uploadPhoto,working,finish,invoiced,draftSessions,attachments=[],onViewResponse,onViewHistory,openPhoto,questionnaireActions}){
+function TherapyEntry({item,saveEntry,removeEntry,upload,uploadPhoto,working,finish,invoiced,draftSessions,attachments=[],onViewResponse,onViewHistory,openPhoto,questionnaireActions,setFullscreenSidebar}){
   const [details,setDetails]=useState(!item.id);
   const [draft,setDraft]=useState(()=>item.kind==='session'&&!item.id?{...sessionStart(),...item,duration:defaultSessionDuration}:item);
+  const savedDraft=useRef(draft);
+  function discardChanges(){
+    setDraft(savedDraft.current);
+    setPendingPhotos([]);
+    setDetails(!item.id);
+    finish?.();
+  }
   const [pendingPhotos,setPendingPhotos]=useState([]);
+  const notesField=useRef(null);
+  const [notesExpanded,setNotesExpanded]=useState(()=>!item.id);
+  const [confirmExit,setConfirmExit]=useState(false);
+  const showExitPrompt=useCallback(dialog=>{if(dialog&&!dialog.open)dialog.showModal();},[]);
+  const fullscreenNotesField=useRef(null);
+  function continueEditing(){
+    setConfirmExit(false);
+    requestAnimationFrame(()=>fullscreenNotesField.current?.focus());
+  }
+  function handleFullscreenEscape(){
+    if(working)return;
+    if(confirmExit)return;
+    if(item.id&&draft===savedDraft.current&&!pendingPhotos.length){closeNotes();return;}
+    setConfirmExit(true);
+  }
+
+  function closeNotes(){
+    setConfirmExit(false);
+    setNotesExpanded(false);
+    requestAnimationFrame(()=>notesField.current?.focus({preventScroll:true}));
+  }
   const isFinding=item.type==='findings';
   const session=item.kind==='session';
   const deleteBlocked=item.kind==='session'&&(invoiced.has(item.id)?'Bereits verrechnet':draftSessions.has(item.id)?'Im Rechnungsentwurf':null);
   const kind=documentationKinds[item.kind];
   const Icon=kind?.icon||(isFinding?FileText:CalendarDays);
   const change=(key,value)=>setDraft(previous=>({...previous,[key]:value}));
-  return <form className="therapyEntry" data-tone={kind?.color||(isFinding?'purple':'mint')} id={item.id?therapyEntryId(item):undefined} tabIndex={item.id?-1:undefined} onSubmit={event=>{
-    event.preventDefault();
-    const complete=event.nativeEvent.submitter?.value==='complete';
-    saveEntry(item.type,{...draft,complete},saved=>{setDraft(saved);setDetails(false);finish?.();},pendingPhotos);
-  }}>
-    <div className="therapyEntryHead">
+  const notesLabel=['anamnesis','diagnosis','note'].includes(item.kind)?kind?.label:'Therapieanmerkungen';
+  const photoActions=<>
+    <PhotoCamera small disabled={working} onPhoto={file=>{
+      if(item.id)uploadPhoto(file,item.id,item.type);
+      else setPendingPhotos(previous=>[...previous,file]);
+    }}/>
+    <label className="outline small upload"><Upload size={16}/> Fotos hochladen
+      <input type="file" accept="image/*" multiple disabled={working} onChange={event=>{
+        if(item.id){upload(event,item.id,item.type);return;}
+        const files=Array.from(event.target.files||[]);
+        event.target.value='';
+        setPendingPhotos(previous=>[...previous,...files]);
+      }}/>
+    </label>
+  </>;
+  const selectedPhotos=pendingPhotos.length>0&&<ul className="pendingPhotos" aria-label="Ausgewählte Fotos">
+      {pendingPhotos.map((file,index)=><li key={file.name+':'+index}>
+        <span>{file.name}</span>
+        <button type="button" className="iconBtn" disabled={working} aria-label={file.name+' aus der Auswahl entfernen'} onClick={()=>setPendingPhotos(previous=>previous.filter((_,position)=>position!==index))}><X size={15}/></button>
+      </li>)}
+    </ul>;
+  const discardDisabled=working||(!finish&&draft===savedDraft.current&&!pendingPhotos.length);
+  function saveDraft(complete=false){
+    saveEntry(item.type,{...draft,complete},saved=>{
+      savedDraft.current=saved;
+      setDraft(saved);
+      setPendingPhotos([]);
+      setDetails(false);
+      if(notesExpanded)closeNotes();
+      finish?.();
+    },pendingPhotos);
+  }
+  function saveFullscreen(complete){
+    const form=notesField.current.form;
+    if(!form.checkValidity()){
+      closeNotes();
+      requestAnimationFrame(()=>form.reportValidity());
+      return;
+    }
+    saveDraft(complete);
+  }
+  const entryHeader=<div className="therapyEntryHead">
       <span className={'metricIcon '+(kind?.color||(isFinding?'purple':'mint'))}><Icon size={17} aria-hidden="true"/></span>
       <div className="therapyEntryHeading">
         <div className="therapyMeta">
           <span className="therapyEntryType">{session&&item.planned?'Vorbereitungsnotiz':isFinding?(kind?.label||'Befund'):'Termin'}</span>
-          <time dateTime={item.date+(item.time?'T'+item.time:'')}>{short(item.date)}{item.time?' · '+item.time+' Uhr':''}</time>
-          {item.kind==='session'&&item.duration&&<span>{item.duration} min</span>}
-          {item.houseVisit&&<span>Hausbesuch</span>}
+          <time dateTime={draft.date+(draft.time?'T'+draft.time:'')}>{short(draft.date)}{draft.time?' · '+draft.time+' Uhr':''}</time>
+          {item.kind==='session'&&draft.duration&&<span>{draft.duration} min</span>}
+          {draft.houseVisit&&<span>Hausbesuch</span>}
         </div>
-        {isFinding&&item.kind!=='session'&&<h3>{item.title}</h3>}
+        {(!isFinding||item.kind!=='session')&&<h3>{draft.title}</h3>}
       </div>
       {item.id&&<button type="button" className="outline small" aria-expanded={details} onClick={()=>setDetails(!details)}>{details?'Details ausblenden':'Details bearbeiten'}</button>}
-    </div>
-    {questionnaireActions}
-    {details&&<div className="formGrid recordForm inlineDetails">
+    </div>;
+  const entryDetails=<div className="formGrid recordForm inlineDetails">
       {isFinding&&item.kind!=='session'&&<label>Titel<input required value={draft.title} onChange={event=>change('title',event.target.value)}/></label>}
       <label>Datum<input type="date" required value={draft.date} onChange={event=>change('date',event.target.value)}/></label>
       {session&&<label>Uhrzeit<input type="time" required={!item.id} value={draft.time||''} onChange={event=>change('time',event.target.value)}/></label>}
@@ -908,30 +975,8 @@ function TherapyEntry({item,saveEntry,removeEntry,upload,uploadPhoto,working,fin
         <label>Dauer (Min.)<input type="number" min={5} max={480} required value={draft.duration} onChange={event=>change('duration',event.target.value)}/></label>
         <label className="checkbox"><input type="checkbox" checked={draft.sms} onChange={event=>change('sms',event.target.checked)}/> SMS-Erinnerung</label>
       </>}
-    </div>}
-    <label className="therapyNotesLabel">{['anamnesis','diagnosis','note'].includes(item.kind)?kind?.label:'Therapieanmerkungen'}<textarea rows={6} required={item.kind==='diagnosis'} maxLength={20000} value={draft.notes||''} onChange={event=>change('notes',event.target.value)} placeholder={item.kind==='anamnesis'?'Beschwerden, Vorgeschichte und relevante Angaben …':item.kind==='diagnosis'?'Hypothese oder Diagnose mit Begründung …':'Beobachtungen, Maßnahmen und nächste Schritte …'}/></label>
-    <div className="therapyEntryActions">
-      <button className="primary small" disabled={working}>Speichern</button>
-      {session&&item.planned&&draft.date<=today&&<button type="submit" value="complete" className="outline small" disabled={working}>Als Sitzung dokumentieren</button>}
-      {finish&&<button type="button" className="outline small" disabled={working} onClick={finish}>Abbrechen</button>}
-      {!item.id&&item.kind==='anamnesis'&&<label className="outline small upload"><Upload size={16}/> Fotos hochladen<input type="file" accept="image/*" multiple disabled={working} onChange={event=>{
-        const files=Array.from(event.target.files||[]);
-        event.target.value='';
-        setPendingPhotos(previous=>[...previous,...files]);
-      }}/></label>}
-      {item.id&&<>
-        <PhotoCamera small disabled={working} onPhoto={file=>uploadPhoto(file,item.id,item.type)}/>
-        <label className="outline small upload"><Upload size={16}/> Fotos hochladen<input type="file" accept="image/*" multiple disabled={working} onChange={event=>upload(event,item.id,item.type)}/></label>
-        {deleteBlocked?<span className="therapyMeta">{deleteBlocked}</span>:<button type="button" className="outline danger small" aria-haspopup="dialog" disabled={working} onClick={()=>removeEntry(item)}><Trash2 size={15}/> Eintrag löschen</button>}
-      </>}
-    </div>
-    {pendingPhotos.length>0&&<ul className="pendingPhotos" aria-label="Ausgewählte Fotos">
-      {pendingPhotos.map((file,index)=><li key={file.name+':'+index}>
-        <span>{file.name}</span>
-        <button type="button" className="iconBtn" disabled={working} aria-label={file.name+' aus der Auswahl entfernen'} onClick={()=>setPendingPhotos(previous=>previous.filter((_,position)=>position!==index))}><X size={15}/></button>
-      </li>)}
-    </ul>}
-    {(attachments.length>0||onViewResponse||onViewHistory)&&<section className="timelineAttachments" aria-label="Fragebogen und Anhänge">
+    </div>;
+  const entryAttachments=(attachments.length>0||onViewResponse||onViewHistory)&&<section className="timelineAttachments" aria-label="Fragebogen und Anhänge">
       <h4>Fragebogen und Anhänge</h4>
       {(onViewResponse||onViewHistory)&&<div className="therapyEntryActions">
         {onViewResponse&&<button type="button" className="outline small" onClick={onViewResponse}><ClipboardList size={16}/> Ausgefüllten Fragebogen ansehen</button>}
@@ -944,8 +989,70 @@ function TherapyEntry({item,saveEntry,removeEntry,upload,uploadPhoto,working,fin
           ?<a className="outline small" href={url} target="_blank" rel="noreferrer"><FileText size={16}/> {edition?'PDF – '+edition:'Anamnese-Fragebogen (PDF)'}</a>
           :<button className="timelineImage" type="button" onClick={event=>openPhoto(event,attachment.id)}><img src={url} alt="" loading="lazy"/><span>{attachment.label||'Foto '+(index+1)}</span></button>}</li>;
       })}</ul>}
-    </section>}
-  </form>;
+    </section>;
+  const entryActions=fullscreen=><div className="therapyEntryActions">
+      <button type={fullscreen?'button':'submit'} className="primary small" disabled={working} onClick={fullscreen?()=>saveFullscreen(false):undefined}>Speichern</button>
+      {session&&item.planned&&draft.date<=today&&<button type={fullscreen?'button':'submit'} value="complete" onClick={fullscreen?()=>saveFullscreen(true):undefined} className="outline small" disabled={working}>Als Sitzung dokumentieren</button>}
+      <button type="button" className="outline small" disabled={discardDisabled} onClick={()=>{discardChanges();if(fullscreen)closeNotes();}}>Verwerfen</button>
+      {photoActions}
+      {item.id&&<>
+        {deleteBlocked?<span className="therapyMeta">{deleteBlocked}</span>:<button type="button" className="outline danger small" aria-haspopup="dialog" disabled={working} onClick={()=>removeEntry(item)}><Trash2 size={15}/> Eintrag löschen</button>}
+      </>}
+    </div>;
+  return <><form className="therapyEntry" data-tone={kind?.color||(isFinding?'purple':'mint')} id={item.id?therapyEntryId(item):undefined} tabIndex={item.id?-1:undefined} onSubmit={event=>{
+    event.preventDefault();
+    const complete=event.nativeEvent.submitter?.value==='complete';
+    saveDraft(complete);
+  }}>
+    {entryHeader}
+    {!notesExpanded&&questionnaireActions}
+    {details&&entryDetails}
+    <label className="therapyNotesLabel">{notesLabel}<textarea ref={notesField} onClick={()=>setNotesExpanded(true)} rows={6} required={item.kind==='diagnosis'} maxLength={20000} value={draft.notes||''} onChange={event=>change('notes',event.target.value)} placeholder={item.kind==='anamnesis'?'Beschwerden, Vorgeschichte und relevante Angaben …':item.kind==='diagnosis'?'Hypothese oder Diagnose mit Begründung …':'Beobachtungen, Maßnahmen und nächste Schritte …'}/></label>
+    {!notesExpanded&&entryActions(false)}
+    {!notesExpanded&&selectedPhotos}
+    {!notesExpanded&&entryAttachments}
+  </form>
+    {notesExpanded&&<Dialog title={notesLabel} className="therapyNotesFullscreen" onClose={handleFullscreenEscape} onEscape={handleFullscreenEscape}
+      onKeyDown={event=>{
+        if(event.key!=='Escape'||event.defaultPrevented)return;
+        event.preventDefault();
+        event.stopPropagation();
+        handleFullscreenEscape();
+      }}>
+      <div className="therapyEntry fullscreenEntryDetails" data-tone={kind?.color||(isFinding?'purple':'mint')}>
+        {entryHeader}
+        {questionnaireActions}
+        {details&&entryDetails}
+      </div>
+      <div className="fullscreenNotesLayout">
+      <textarea ref={fullscreenNotesField} aria-label={notesLabel} autoFocus maxLength={20000} value={draft.notes||''}
+        onChange={event=>change('notes',event.target.value)}/>
+      <div className="fullscreenSidebarSlot" ref={setFullscreenSidebar}/>
+      </div>
+      <div className="fullscreenNotesActions">
+        {selectedPhotos}
+        {entryActions(true)}
+        {entryAttachments}
+      </div>
+      {confirmExit&&<dialog ref={showExitPrompt} className="fullscreenExitPrompt" aria-label="Vollbild verlassen" closedby="none"
+        onKeyDown={event=>{
+          if(event.key!=='Escape')return;
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+        onCancel={event=>{event.preventDefault();event.stopPropagation();}}>
+        <div className="dialogBody">
+          <h2>Änderungen speichern?</h2>
+          <p>Wähle, wie du mit dem Entwurf fortfahren möchtest.</p>
+          <div className="dialogActions">
+            <button type="button" className="primary small" disabled={working} onClick={()=>saveFullscreen(false)}>Speichern</button>
+            <button type="button" className="outline small" disabled={working} onClick={()=>{discardChanges();closeNotes();}}>Verwerfen</button>
+            <button autoFocus type="button" className="outline small" onClick={continueEditing}>Weiter bearbeiten</button>
+          </div>
+        </div>
+      </dialog>}
+    </Dialog>}
+  </>;
 }
 function Brand(){return <div className="brand"><span><Activity size={24} strokeWidth={2.5}/></span><b>Praxisraum<small>PRAXISVERWALTUNG</small></b></div>;}
 function MissingProtocols({appointments,sessions,patients,onDelete}){
