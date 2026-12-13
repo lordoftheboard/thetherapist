@@ -16,6 +16,7 @@
 import React,{useEffect,useState} from 'react';
 import {ChevronLeft,ChevronRight,Download} from 'lucide-react';
 import {InvoicePreview} from './invoice-preview.jsx';
+import {decodeText,rtfToText} from '../history-blocks.js';
 
 const extension=name=>String(name).toLowerCase().match(/\.([a-z0-9]+)$/)?.[1]||'';
 const browserImages={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',gif:'image/gif',webp:'image/webp',avif:'image/avif'};
@@ -30,26 +31,6 @@ export function previewKind(document){
   if(browserImages[type])return 'image';
   if(textTypes.has(type)||document.mime.startsWith('text/'))return 'text';
   return 'server';
-}
-
-// Text in UTF-8, sonst Windows-1252 (ältere Windows-Dateien mit Umlauten).
-function decodeText(bytes){
-  const utf8=new TextDecoder('utf-8').decode(bytes);
-  return utf8.includes('�')?new TextDecoder('windows-1252').decode(bytes):utf8;
-}
-
-// Sehr einfache RTF-Umwandlung: Steuerwörter und Gruppen für Schriften,
-// Farben und Metadaten entfernen, Absätze und Sonderzeichen erhalten.
-export function rtfToText(rtf){
-  let text=rtf.replace(/\r?\n/g,'');
-  text=text.replace(/\{\\\*[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/g,'');
-  for(const group of ['fonttbl','colortbl','stylesheet','info','listtable','listoverridetable','pict'])
-    text=text.replace(new RegExp('\\{\\\\'+group+'(?:[^{}]|\\{(?:[^{}]|\\{[^{}]*\\})*\\})*\\}','g'),'');
-  text=text.replace(/\\'([0-9a-f]{2})/gi,(match,hex)=>new TextDecoder('windows-1252').decode(new Uint8Array([parseInt(hex,16)])))
-    .replace(/\\u(-?\d+)\??/g,(match,code)=>String.fromCharCode(Number(code)<0?Number(code)+65536:Number(code)))
-    .replace(/\\(?:par|line)\b ?/g,'\n').replace(/\\tab\b ?/g,'\t')
-    .replace(/\\[a-z]+-?\d* ?/gi,'').replace(/\\([{}\\])/g,'$1').replace(/[{}]/g,'');
-  return text.replace(/\n{3,}/g,'\n\n').trim();
 }
 
 // Absätze und Überschriften aus dem content.xml einer OpenDocument-Datei.

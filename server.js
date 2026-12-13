@@ -470,7 +470,7 @@ app.post('/api/records/:type',(req,res)=>{
   if(type==='findings'){
     if(old?.created||!old)record.created=old?.created??Date.now();
     const kind=old?old.kind:req.body.kind;
-    if(['session','anamnesis','diagnosis'].includes(kind)) record.kind=kind;
+    if(['session','anamnesis','diagnosis','note'].includes(kind)) record.kind=kind;
     if(kind==='session'){
       const start=!old&&sessionStart();
       if(start&&!record.date)record.date=start.date;

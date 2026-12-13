@@ -63,16 +63,25 @@ async function withTemp(name,bytes,task){
   }finally{await rm(dir,{recursive:true,force:true});}
 }
 
-async function viaOffice(office,name,bytes){
+// Wandelt mit LibreOffice um: als PDF (Vorschau) oder als Text (Verlaufsimport).
+async function convertWithOffice(office,name,bytes,target,suffix){
   profile??=mkdtemp(path.join(tmpdir(),'praxisraum-office-'));
   const profileUrl='file://'+(process.platform==='win32'?'/':'')+(await profile).replaceAll('\\','/');
   return serial(()=>withTemp(name,bytes,async(dir,input)=>{
     const out=path.join(dir,'out');
-    await run(office,['-env:UserInstallation='+profileUrl,'--headless','--norestore','--nolockcheck','--convert-to','pdf','--outdir',out,input]);
-    const file=(await readdir(out).catch(()=>[])).find(entry=>entry.endsWith('.pdf'));
-    if(!file)throw Error('LibreOffice hat keine PDF erzeugt.');
-    return {type:'application/pdf',body:await readFile(path.join(out,file))};
+    await run(office,['-env:UserInstallation='+profileUrl,'--headless','--norestore','--nolockcheck','--convert-to',target,'--outdir',out,input]);
+    const file=(await readdir(out).catch(()=>[])).find(entry=>entry.endsWith(suffix));
+    if(!file)throw Error('LibreOffice hat nichts erzeugt.');
+    return readFile(path.join(out,file));
   }));
+}
+const viaOffice=async(office,name,bytes)=>({type:'application/pdf',body:await convertWithOffice(office,name,bytes,'pdf','.pdf')});
+
+// Text eines Office-Dokuments über LibreOffice, oder null ohne LibreOffice.
+export async function officeText(name,bytes){
+  const office=await findOffice();
+  if(!office)return null;
+  return (await convertWithOffice(office,name,bytes,'txt:Text (encoded):UTF8','.txt')).toString('utf8').replace(/^\uFEFF/,'');
 }
 
 async function viaImage(name,bytes){

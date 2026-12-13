@@ -5,10 +5,16 @@
 // Oberfläche erkennt die Patienten aus den Unterordnern und lädt jede Datei
 // einzeln hoch. Der Server legt fehlende Patienten an, speichert die Dateien
 // verschlüsselt und merkt sich den Importlauf, damit er sich rückgängig machen
-// lässt. Inhalte werden nicht ausgelesen.
+// lässt. Fotos kommen zu den Sitzungsfotos, alles andere zu den Dokumenten.
+// Mit „Verlauf extrahieren“ werden Textdokumente zusätzlich gelesen und je
+// Datumsblock ein Verlaufseintrag angelegt (history-blocks.js).
 import express from 'express';
 import {randomUUID,createHash} from 'node:crypto';
-import {patientDocuments,imports} from './db/documents.js';
+import {patientDocuments,imports,importedPhotos} from './db/documents.js';
+import {sessionPhotos} from './db/tenant.js';
+import {historyEntries,isTextDocument} from './history-blocks.js';
+import {extractText} from './document-text.js';
+import {isPhoto,galleryPhoto,photoDate} from './import-media.js';
 import {savepoint} from './db/transaction.js';
 import {maxDocumentBytes} from './patient-import.js';
 import {cachedPreview,forgetPreview,missingPreviewReason} from './document-preview.js';
@@ -58,20 +64,38 @@ const view=document=>({id:document.id,patient:document.patient,name:document.nam
 const raw=express.raw({type:()=>true,limit:maxDocumentBytes});
 
 export function registerDocuments(app,{records,get,today}){
-  // Speichert eine hochgeladene Datei. Liefert null, wenn dieselbe Datei beim
-  // Patienten schon liegt.
-  function store(req,res,patient,importId){
+  // Liest Name, Änderungsdatum und Inhalt einer hochgeladenen Datei; bei
+  // ungültigen Angaben antwortet es selbst und liefert null.
+  function readUpload(req,res){
     const name=cleanName(req.query.name);
     const modified=req.query.modified?String(req.query.modified):null;
-    if(!name)return res.status(400).json({error:'Ungültiger Dateiname.'});
-    if(modified&&!validDate(modified))return res.status(400).json({error:'Ungültiges Änderungsdatum.'});
+    if(!name){res.status(400).json({error:'Ungültiger Dateiname.'});return null;}
+    if(modified&&!validDate(modified)){res.status(400).json({error:'Ungültiges Änderungsdatum.'});return null;}
     const bytes=Buffer.isBuffer(req.body)?req.body:Buffer.alloc(0);
-    if(!bytes.length)return res.status(400).json({error:'Die Datei ist leer.'});
-    const sha256=createHash('sha256').update(bytes).digest('hex');
-    if(patientDocuments.hashes(req.db,patient).has(sha256))return res.json({skipped:true,reason:'Schon vorhanden'});
+    if(!bytes.length){res.status(400).json({error:'Die Datei ist leer.'});return null;}
+    return {name,modified,bytes,sha256:createHash('sha256').update(bytes).digest('hex')};
+  }
+  // Legt die Datei als Dokument ab; null, wenn sie beim Patienten schon liegt.
+  function addDocument(db,patient,importId,{name,modified,bytes,sha256}){
+    if(patientDocuments.hashes(db,patient).has(sha256))return null;
     const document={id:randomUUID(),patient,name,mime:documentType(name,bytes),size:bytes.length,modified,created:Date.now(),importId,sha256,bytes};
-    patientDocuments.add(req.db,document);
-    res.status(201).json(view({...document,import:importId}));
+    patientDocuments.add(db,document);
+    return view({...document,import:importId});
+  }
+  function store(req,res,patient){
+    const upload=readUpload(req,res);
+    if(!upload)return;
+    const document=addDocument(req.db,patient,null,upload);
+    if(!document)return res.json({skipped:true,reason:'Schon vorhanden'});
+    res.status(201).json(document);
+  }
+
+  // Verlaufsnotiz, die ein Import anlegt (nicht verrechenbar, keine Sitzung).
+  function addNote(db,importId,patient,{date,title,notes},role){ // role: history, preamble, photos
+    const finding={id:randomUUID(),patient,kind:'note',title,date,notes,created:Date.now()};
+    records.save(db,'findings',finding);
+    imports.addFinding(db,importId,finding.id,role);
+    return finding.id;
   }
 
   app.get('/api/patients/:id/documents',(req,res)=>{
@@ -80,7 +104,7 @@ export function registerDocuments(app,{records,get,today}){
   });
   app.post('/api/patients/:id/documents',raw,(req,res)=>{
     if(!get(req.db,'patients',req.params.id))return res.sendStatus(404);
-    store(req,res,req.params.id,null);
+    store(req,res,req.params.id);
   });
   app.get('/api/documents/:id',(req,res)=>{
     const document=patientDocuments.get(req.db,req.params.id);
@@ -143,19 +167,62 @@ export function registerDocuments(app,{records,get,today}){
     res.status(201).json(patient);
   });
 
-  app.post('/api/imports/:id/documents',raw,(req,res)=>{
-    if(!openImport(req,res))return;
-    const patient=String(req.query.patient||'');
-    if(!get(req.db,'patients',patient))return res.status(404).json({error:'Patient nicht gefunden.'});
-    store(req,res,patient,req.params.id);
+  // Eine Datei des Imports. Antwort: {kind:'photo'|'document', skipped?,
+  // entries (angelegte Verlaufseinträge), history ('read'|'empty'|'unreadable')}.
+  app.post('/api/imports/:id/documents',raw,async(req,res,next)=>{
+    try{
+      if(!openImport(req,res))return;
+      const patient=String(req.query.patient||'');
+      if(!get(req.db,'patients',patient))return res.status(404).json({error:'Patient nicht gefunden.'});
+      const upload=readUpload(req,res);
+      if(!upload)return;
+      const importId=req.params.id, day=today();
+
+      // Fotos zu den Sitzungsfotos, an einen Verlaufseintrag des Aufnahmetags.
+      if(isPhoto(upload.name)){
+        if(importedPhotos.hashes(req.db,patient).has(upload.sha256))return res.json({kind:'photo',skipped:true,reason:'Schon vorhanden'});
+        const photo=await galleryPhoto(upload.name,upload.bytes).catch(()=>null);
+        if(photo){
+          const date=photoDate(upload.bytes,day)||(upload.modified&&upload.modified<=day?upload.modified:day);
+          const id=randomUUID();
+          savepoint(req.db,()=>{
+            const entry=imports.findingOn(req.db,importId,patient,date)??addNote(req.db,importId,patient,{date,title:'Fotos (Import)',notes:''},'photos');
+            sessionPhotos.add(req.db,{id,type:'findings',entry,...photo});
+            importedPhotos.add(req.db,{photo:id,importId,patient,sha256:upload.sha256});
+          });
+          return res.status(201).json({kind:'photo',id,date});
+        }
+        // Nicht lesbares Bild: unverändert zu den Dokumenten.
+      }
+
+      const wantHistory=req.query.history==='1'&&isTextDocument(upload.name);
+      if(patientDocuments.hashes(req.db,patient).has(upload.sha256))return res.json({kind:'document',skipped:true,reason:'Schon vorhanden'});
+      const text=wantHistory?await extractText(upload.name,upload.bytes):null;
+      const entries=text?historyEntries(text,{name:upload.name,modified:upload.modified,today:day}):[];
+      let document=null;
+      savepoint(req.db,()=>{
+        document=addDocument(req.db,patient,importId,upload);
+        if(document)for(const entry of entries)addNote(req.db,importId,patient,entry,entry.preamble?'preamble':'history');
+      });
+      if(!document)return res.json({kind:'document',skipped:true,reason:'Schon vorhanden'});
+      res.status(201).json({kind:'document',...document,entries:entries.length,
+        history:wantHistory?(text?(entries.length?'read':'empty'):'unreadable'):undefined});
+    }catch(error){next(error);}
   });
 
-  // Rückgängig: entfernt die importierten Dateien und die vom Import angelegten
-  // Patienten, sofern bei ihnen inzwischen nichts anderes erfasst wurde.
+  // Rückgängig: entfernt die importierten Dateien, Fotos und Verlaufseinträge
+  // und die vom Import angelegten Patienten, sofern bei ihnen inzwischen
+  // nichts anderes erfasst wurde.
   app.delete('/api/imports/:id',(req,res)=>{
     if(!openImport(req,res))return;
-    const result={documents:0,patients:0,kept:[]};
+    const result={documents:0,entries:0,photos:0,patients:0,kept:[]};
     savepoint(req.db,()=>{
+      result.photos=req.db.prepare('SELECT COUNT(*) AS n FROM imported_photos WHERE import=?').get(req.params.id).n;
+      // Verlaufseinträge des Imports, mitsamt ihren Fotos.
+      for(const finding of imports.findings(req.db,req.params.id)){
+        if(req.db.prepare("SELECT role FROM import_findings WHERE finding=?").get(finding).role!=='photos')result.entries++;
+        records.remove(req.db,'findings',finding);
+      }
       result.documents=imports.deleteDocuments(req.db,req.params.id);
       forgetPreview();
       for(const patient of imports.createdPatients(req.db,req.params.id)){

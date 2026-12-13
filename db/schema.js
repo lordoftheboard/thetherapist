@@ -71,7 +71,9 @@ export const tenantColumns={
   // Dateien in der Patientenakte (z. B. aus dem Import von Patientenordnern).
   patient_documents:{id:S,patient:S,name:X,mime:S,size:S,modified:S,created:S,import:S,sha256:X,bytes:X},
   imports:{id:S,created:S,user:S,user_name:G,undone:S},
-  import_patients:{import:S,patient:S}
+  import_patients:{import:S,patient:S},
+  import_findings:{finding:S,import:S,role:S},
+  imported_photos:{photo:S,import:S,patient:S,sha256:X}
 };
 
 // Zeilenschlüssel der Tabellen mit sensiblen Spalten. Er geht als Kontext in
@@ -82,7 +84,7 @@ export const rowKeys={
   photos:['patient'],session_photos:['id'],anamnesis_scans:['photo'],
   secrets:['name'],inbox:['id'],patient_secrets:['patient'],questionnaire_responses:['id'],
   bank_bookings:['account','fingerprint','occurrence'],sent_mail:['id'],
-  patient_documents:['id']
+  patient_documents:['id'],imported_photos:['photo']
 };
 
 export const registryColumns={

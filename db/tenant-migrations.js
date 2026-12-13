@@ -481,5 +481,30 @@ export const tenantMigrations=[
         CREATE UNIQUE INDEX patients_number ON patients(number);
       `);
     }
+  },
+  {
+    version:9,
+    name:'Import: Verlauf und Sitzungsfotos',
+    up(db){
+      db.exec(`
+        -- Verlaufseinträge, die ein Import angelegt hat (aus Textdokumenten
+        -- oder für importierte Fotos). Rückgängig löscht sie wieder.
+        CREATE TABLE import_findings (
+          finding TEXT PRIMARY KEY REFERENCES findings(id) ON DELETE CASCADE,
+          import TEXT NOT NULL REFERENCES imports(id) ON DELETE CASCADE,
+          role TEXT NOT NULL -- history (Datumsblock), preamble (Vorgeschichte) oder photos (nur für Fotos)
+        );
+        CREATE INDEX import_findings_import ON import_findings(import);
+        -- Importierte Fotos unter den Sitzungsfotos. sha256 (sensibel) erkennt
+        -- beim erneuten Import doppelte Fotos.
+        CREATE TABLE imported_photos (
+          photo TEXT PRIMARY KEY REFERENCES session_photos(id) ON DELETE CASCADE,
+          import TEXT REFERENCES imports(id) ON DELETE SET NULL,
+          patient TEXT NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+          sha256 TEXT NOT NULL
+        );
+        CREATE INDEX imported_photos_patient ON imported_photos(patient);
+      `);
+    }
   }
 ];

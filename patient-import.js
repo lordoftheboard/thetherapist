@@ -165,4 +165,8 @@ export function skipReason(fileName,size){
   return null;
 }
 
+// Bilder kommen beim Import zu den Sitzungsfotos, alles andere zu den Dokumenten.
+const photoExtensions=new Set(['jpg','jpeg','png','webp','gif','heic','heif','tif','tiff','bmp','avif']);
+export const isPhotoFile=name=>photoExtensions.has(String(name).toLowerCase().match(/\.([a-z0-9]+)$/)?.[1]);
+
 export const maxDocumentBytes=50*1024*1024;

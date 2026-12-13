@@ -7,6 +7,9 @@ import {startServer, client, createPractice, tempDir, cleanup} from './helpers.j
 import sharp from 'sharp';
 import {parseFolderName, matchPatients, nameKey, skipReason} from '../patient-import.js';
 import {makePreview, looksLikeText} from '../document-preview.js';
+import {zipSync, strToU8} from 'fflate';
+import {historyBlocks, historyEntries, splitText, leadingDate} from '../history-blocks.js';
+import {extractText} from '../document-text.js';
 
 const password = 'sehr-geheimes-passwort';
 let dir, server;
@@ -138,7 +141,7 @@ test('Import: Patienten anlegen, Dateien zuordnen, doppelte überspringen, rück
   // Rückgängig: Dateien weg, neu angelegter Patient weg, vorhandener bleibt.
   const undone = await api.delete('/api/imports/' + run.data.id);
   assert.equal(undone.status, 200, JSON.stringify(undone.data));
-  assert.deepEqual(undone.data, {documents: 3, patients: 1, kept: []});
+  assert.deepEqual(undone.data, {documents: 3, entries: 0, photos: 0, patients: 1, kept: []});
   assert.equal((await api.get('/api/records/patients/' + created.data.id)).status, 404);
   assert.equal((await api.get('/api/patients/' + existing.id + '/documents')).data.length, 0);
   assert.equal((await api.delete('/api/imports/' + run.data.id)).status, 409);
@@ -152,7 +155,117 @@ test('Import: Patient mit inzwischen erfassten Daten bleibt beim Rückgängigmac
   await upload(api, '/api/imports/' + run.data.id + '/documents' + query({patient: created.id, name: 'a.pdf'}), pdf);
   await api.post('/api/records/findings', {patient: created.id, kind: 'anamnesis', title: 'Anamnese', date: '2026-12-01', notes: 'neu erfasst'});
   const undone = await api.delete('/api/imports/' + run.data.id);
-  assert.deepEqual(undone.data, {documents: 1, patients: 0, kept: ['Clara Weiter']});
+  assert.deepEqual(undone.data, {documents: 1, entries: 0, photos: 0, patients: 0, kept: ['Clara Weiter']});
+});
+
+// Minimale Word-Datei (.docx) mit einem Absatz je Zeile.
+function docx(lines){
+  const escape = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const body = lines.map(line => '<w:p><w:r><w:t xml:space="preserve">' + escape(line) + '</w:t></w:r></w:p>').join('');
+  return Buffer.from(zipSync({
+    '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
+    '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'),
+    'word/document.xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + body + '</w:body></w:document>')
+  }));
+}
+const verlauf = ['Therapieverlauf Erika Muster', 'Seit 2019 Rückenschmerzen. Schein vom 7.12.2022', '07. 12. 2022', '',
+  '22. 02. 2023', 'WTT Nacken, Atemtherapie', '08.03.23', 'Nackenbehandlung w. o.', 'Kräftigung', '1.12.26\t\t60`HB', 'Erstbefundung Hüfte'];
+
+test('Verlauf: Datumsblöcke erkennen', () => {
+  const today = '2026-12-13';
+  const {preamble, blocks} = historyBlocks(verlauf.join('\n'), today);
+  assert.equal(preamble, 'Therapieverlauf Erika Muster\nSeit 2019 Rückenschmerzen. Schein vom 7.12.2022');
+  assert.deepEqual(blocks, [
+    {date: '2023-02-22', text: 'WTT Nacken, Atemtherapie'},
+    {date: '2023-03-08', text: 'Nackenbehandlung w. o.\nKräftigung'},
+    {date: '2026-12-01', text: '60`HB\nErstbefundung Hüfte'}
+  ]);
+  assert.equal(leadingDate('8. März 2023: Kontrolle', today).date, '2023-03-08');
+  assert.equal(leadingDate('8. Jänner 2024', today).date, '2024-01-08');
+  assert.equal(leadingDate('2024-05-02 Befund', today).rest, 'Befund');
+  assert.equal(leadingDate('  - 3.4.2024 – Übungen', today).rest, 'Übungen');
+  assert.equal(leadingDate('17.2.98', today).date, '1998-02-17');
+  assert.equal(leadingDate('17.2.43', today), null);
+  assert.equal(leadingDate('31.02.2024', today), null);
+  assert.equal(leadingDate('1.1.2027 geplant', today), null);
+  assert.equal(leadingDate('1.2.3 Gliederung', today), null);
+  assert.equal(leadingDate('10x 45 Minuten', today), null);
+  assert.equal(leadingDate('Schein vom 7.12.2022', today), null);
+
+  const entries = historyEntries(verlauf.join('\n'), {name: 'Patient/Therapieverlauf.docx', modified: '2026-12-10', today});
+  assert.deepEqual(entries.map(entry => [entry.date, entry.title]), [
+    ['2023-02-22', 'Vorgeschichte aus „Therapieverlauf“'], ['2023-02-22', 'Verlauf aus „Therapieverlauf“'],
+    ['2023-03-08', 'Verlauf aus „Therapieverlauf“'], ['2026-12-01', 'Verlauf aus „Therapieverlauf“']]);
+  assert.deepEqual(historyEntries('Nur Text\nohne Datum', {name: 'Notiz.txt', modified: '2025-05-05', today}),
+    [{date: '2025-05-05', title: 'Verlauf aus „Notiz“', notes: 'Nur Text\nohne Datum'}]);
+  assert.deepEqual(historyEntries('   ', {name: 'Leer.txt', today}), []);
+  const long = Array.from({length: 30}, (_, index) => 'Absatz ' + index + ' ' + 'x'.repeat(990)).join('\n');
+  const parts = splitText(long);
+  assert.equal(parts.length, 2);
+  assert.ok(parts.every(part => part.length <= 20000));
+  assert.equal(parts.join('\n'), long);
+});
+
+test('Verlauf: Text aus Word, OpenDocument, RTF und Textdateien', async () => {
+  assert.match(await extractText('a.docx', docx(['Erste Zeile', '22.02.2023', 'Zweite'])), /Erste Zeile\s+22\.02\.2023\s+Zweite/);
+  const odt = Buffer.from(zipSync({'content.xml': strToU8('<office:document-content xmlns:office="o" xmlns:text="t"><office:body><office:text><text:h>Verlauf</text:h><text:p>3.4.2024<text:tab/>Übungen &amp; Dehnung</text:p></office:text></office:body></office:document-content>')}));
+  assert.equal(await extractText('b.odt', odt), 'Verlauf\n3.4.2024\tÜbungen & Dehnung');
+  assert.equal(await extractText('c.rtf', Buffer.from('{\\rtf1\\ansi{\\fonttbl{\\f0 Arial;}}\\f0 5.5.2024\\par Kr\\\'e4ftigung}')), '5.5.2024\nKräftigung');
+  assert.equal(await extractText('d.txt', Buffer.from('M\xfcde', 'latin1')), 'Müde');
+  assert.equal(await extractText('e.pdf', pdf), null);
+});
+
+test('Import: Fotos zu den Sitzungsfotos, Verlauf aus Textdokumenten, rückgängig', async () => {
+  const api = await login();
+  const run = (await api.post('/api/imports', {})).data;
+  const patient = (await api.post('/api/imports/' + run.id + '/patients', {name: 'Erika Muster'})).data;
+  const send = (name, bytes, extra = {}) => upload(api, '/api/imports/' + run.id + '/documents' + query({patient: patient.id, name, modified: '2026-12-10', ...extra}), bytes);
+
+  const text = await send('Therapieverlauf.docx', docx(verlauf), {history: '1'});
+  assert.equal(text.status, 201, JSON.stringify(text.data));
+  assert.deepEqual([text.data.kind, text.data.entries, text.data.history], ['document', 4, 'read']);
+  // Ohne die Option wird nichts gelesen.
+  const plain = await send('Notiz.txt', Buffer.from('12.12.2026 nur abgelegt'));
+  assert.deepEqual([plain.data.kind, plain.data.entries, plain.data.history], ['document', 0, undefined]);
+
+  const photo = await sharp({create: {width: 60, height: 40, channels: 3, background: '#c84'}}).withExif({IFD0: {DateTime: '2023:03:08 10:11:12'}}).jpeg().toBuffer();
+  const stored = await send('Fotos/Knie.jpg', photo);
+  assert.deepEqual([stored.status, stored.data.kind, stored.data.date], [201, 'photo', '2023-03-08']);
+  assert.equal((await send('Fotos/Knie-Kopie.jpg', photo)).data.skipped, true);
+  const undated = await send('Schulter.png', await sharp({create: {width: 20, height: 20, channels: 4, background: '#00000000'}}).png().toBuffer());
+  assert.equal(undated.data.date, '2026-12-10');
+  // Kein lesbares Bild: bleibt ein Dokument.
+  assert.equal((await send('kaputt.jpg', Buffer.from('kein Bild'))).data.kind, 'document');
+
+  const data = (await api.get('/api/data')).data;
+  const notes = data.findings.filter(item => item.patient === patient.id);
+  assert.ok(notes.every(item => item.kind === 'note'));
+  assert.deepEqual(notes.map(item => item.date).sort(), ['2023-02-22', '2023-02-22', '2023-03-08', '2026-12-01', '2026-12-10']);
+  const march = notes.find(item => item.date === '2023-03-08');
+  assert.equal(march.notes, 'Nackenbehandlung w. o.\nKräftigung');
+  const photos = data.sessionPhotos.filter(item => notes.some(note => note.id === item.entry));
+  assert.equal(photos.length, 2);
+  assert.ok(photos.every(item => item.mime === 'image/jpeg'));
+  assert.equal(photos.find(item => item.id === stored.data.id).entry, march.id);
+  assert.equal(notes.find(item => item.date === '2026-12-10').title, 'Fotos (Import)');
+  // Gespeichert ohne Metadaten (keine EXIF-Daten, also auch kein Standort).
+  const image = await fetch(server.base + '/api/session-photos/' + stored.data.id, {headers: {Cookie: api.cookie()}});
+  assert.equal((await sharp(Buffer.from(await image.arrayBuffer())).metadata()).exif, undefined);
+  // Verlaufsnotizen sind keine Sitzungen und tauchen nicht in der Abrechnung auf.
+  const unbilled = (await api.get('/api/billing/unbilled')).data;
+  assert.ok(!JSON.stringify(unbilled).includes(patient.id));
+  // Eine Verlaufsnotiz lässt sich bearbeiten und bleibt eine.
+  const edited = await api.post('/api/records/findings', {...march, notes: 'korrigiert'});
+  assert.equal(edited.status, 200, JSON.stringify(edited.data));
+  assert.equal(edited.data.kind, 'note');
+
+  const listed = (await api.get('/api/imports')).data.find(item => item.id === run.id);
+  assert.deepEqual([listed.documents, listed.photos, listed.entries], [3, 2, 4]);
+  const undone = await api.delete('/api/imports/' + run.id);
+  assert.deepEqual(undone.data, {documents: 3, entries: 4, photos: 2, patients: 1, kept: []});
+  const after = (await api.get('/api/data')).data;
+  assert.ok(!after.findings.some(item => item.patient === patient.id));
+  assert.ok(!after.sessionPhotos.some(item => photos.some(photo => photo.id === item.id)));
 });
 
 test('Vorschau: Server wandelt um, was der Browser nicht kann', async () => {
