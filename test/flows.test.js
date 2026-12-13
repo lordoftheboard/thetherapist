@@ -147,6 +147,72 @@ test('Bankimport ordnet Zahlungen zu und erkennt Duplikate', async () => {
   assert.equal(removed.deleted, 1);
 });
 
+test('Bankimport ordnet einen Patienten auch ohne Rechnung zu', async () => {
+  const api = await demo();
+  const iban = 'AT611904300234573201';
+  const {patient, draft} = await billedPatient(api, {name:'Hans Gruber', iban});
+  const account = (await api.post('/api/banking/accounts', {label:'Praxis', bank:'bawag', iban:'AT483200000012345864'})).data;
+  const response = await fetch(server.base + '/api/banking/accounts/' + account.id + '/import', {
+    method:'POST', headers:{'Content-Type':'text/csv', Cookie:api.cookie()},
+    body:account.iban + ';Überweisung ' + iban + ' Hans Gruber;08.12.2020;08.12.2020;300;EUR'
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).assigned, 1);
+  const [receipt] = (await api.get('/api/banking/receipts')).data.rows;
+  assert.equal(receipt.patientId, patient.id);
+  assert.equal(receipt.unallocatedCents, 30000);
+  assert.deepEqual(receipt.allocations, []);
+  const summary = (await api.get('/api/banking/patients/' + patient.id + '?summary=1')).data;
+  assert.equal(summary.receipts.length, 1);
+  assert.deepEqual([summary.receipts[0].id, summary.receipts[0].unallocatedCents], [receipt.id, 30000]);
+  assert.equal((await api.post('/api/invoices/' + draft.id + '/issue')).status, 200);
+  const report = async () => (await api.get('/api/banking/patients/' + patient.id)).data;
+  assert.equal((await report()).openCents, 0);
+  assert.equal((await report()).bookings[0].allocations[0].cents, 8000);
+  const change = action => api.put('/api/banking/receipts/assignment', {account:account.id,booking:receipt.id,action});
+  assert.equal((await change('unlink')).status, 200);
+  assert.equal((await api.post('/api/banking/receipts/automatic', {})).data.protected, 1);
+  assert.equal((await report()).openCents, 8000);
+  assert.equal((await report()).bookings.length, 0);
+  assert.equal((await api.get('/api/banking/receipts')).data.rows[0].override, 'unassigned');
+  assert.equal((await change('automatic')).status, 200);
+  assert.equal((await report()).openCents, 0);
+});
+
+test('BAWAG P.S.K. liest die erste Buchung ohne Kopfzeile und erkennt erneute Importe', async () => {
+  const api = await demo();
+  const own = 'AT483200000012345864';
+  const partner = 'AT611904300234573201';
+  const account = (await api.post('/api/banking/accounts', {label:'Praxis', bank:'bawag', iban:own})).data;
+  const {patient,draft} = await billedPatient(api, {iban:partner});
+  const issued = (await api.post('/api/invoices/' + draft.id + '/issue')).data;
+  const date = issued.date.split('-').reverse().join('.');
+  const credit = own + ';Überweisung    ' + partner + ' Erika Muster;' + date + ';01.01.2020;80;EUR';
+  const debit = own + ';"Karte; Terminal";' + date + ';' + date + ';-15,20;EUR';
+  const upload = async body => {
+    const response = await fetch(server.base + '/api/banking/accounts/' + account.id + '/import', {
+      method:'POST', body, headers:{'Content-Type':'text/csv', Cookie:api.cookie()}
+    });
+    const result = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(result));
+    return result;
+  };
+  assert.equal((await upload(credit)).imported, 1);
+  const csv = credit + '\r\n' + debit + '\r\n';
+  const again = await upload('\uFEFF' + csv);
+  assert.deepEqual([again.imported, again.duplicates, again.invalid], [1,1,0]);
+  const incoming = (await api.get('/api/banking/receipts')).data;
+  assert.equal(incoming.total, 1);
+  const [receipt] = incoming.rows;
+  assert.deepEqual([receipt.date, receipt.cents, receipt.patientId], [issued.date,8000,patient.id]);
+  assert.deepEqual(receipt.ibans, [partner]);
+  const all = (await api.get('/api/banking/receipts?all=1')).data;
+  assert.equal(all.total, 2);
+  assert.equal(all.rows.find(row => row.purpose === 'Karte; Terminal').cents, -1520);
+  const header = 'Praxiskonto;Buchungstext;Buchungsdatum;Wertstellung;Betrag;Währung\r\n';
+  assert.equal((await upload(header + csv)).duplicates, 2);
+});
+
 test('Rechnung per Mail in den Testausgang senden', async () => {
   const api = await demo();
   const settings = await api.post('/api/invoice-settings', {name: 'Lisa Wagner', practiceName: 'Praxis am Park', greeting: '', iban: '',

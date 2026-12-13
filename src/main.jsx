@@ -19,7 +19,7 @@ import '@fontsource/manrope/latin-700.css';
 import '@fontsource/manrope/latin-800.css';
 import './style.css';
 import {compareInvoicesDescending,invoiceState,invoiceTitle,isDraftInvoice,isIssuedInvoice,invoicedSessionIds,draftSessionIds,isDocumentedSession,sessionDurations,defaultSessionDuration,sessionStart} from '../invoice-units.js';
-import {BankSettings, OutstandingCard, PatientBalance, PatientPayments, PaymentReceipts, formatCents, invoicePaymentStatus, usePatientInvoiceSummary} from './banking.jsx';
+import {BankSettings, OutstandingCard, PatientBalance, PatientPayments, PatientReceiptSidebar, PaymentReceipts, formatCents, invoicePaymentStatus, usePatientInvoiceSummary} from './banking.jsx';
 import {defaultTherapyType,therapyTypes,positionModes} from '../tariff-types.js';
 import {TariffSettings,InvoicePositionTable,InvoiceQuote} from './tariffs.jsx';
 import {QuestionnaireBuilder,PatientQuestionnaires,PublicQuestionnaire} from './questionnaire.jsx';
@@ -499,7 +499,7 @@ function App(){
     <div className="appMain">
       <header className="topbar"><div className="crumb"><button className="iconBtn menuToggle" aria-label="Menü öffnen" onClick={()=>setMenu(true)}><Menu size={22}/></button><span>Praxis</span><ChevronRight size={14}/><b>{nav.find(item=>item[0]===page)?.[1]}</b></div><div className="topActions"><button className="searchButton" aria-label="Patienten suchen" onClick={()=>{setQuery('');setSearch(true);}}><Search size={17}/><span>Suche …</span><kbd>⌘ K</kbd></button><button className="iconBtn bell" aria-label="Erinnerungen öffnen" onClick={()=>navigate('reminders')}><Bell size={20}/><i/></button></div></header>
       <main>
-        {page==='account'?<AccountPage api={api} account={account} onChanged={()=>load(false)}/>:page==='users'?<UsersPage api={api} Dialog={Dialog} account={account} notify={notify}/>:page==='receipts'?<PaymentReceipts api={api} Dialog={Dialog} patients={data.patients}/>:page==='mail'?<SentMail api={api} Dialog={Dialog}/>:page==='tariffs'?<TariffSettings api={api} today={today}/>:page==='questionnaire'?<QuestionnaireBuilder api={api}/>:page==='patients'&&patientId&&patientView==='zahlungen'?<PatientPayments key={patientId} api={api} patientId={patientId} revision={data.invoices} openInvoice={item=>setModal({invoice:{...item,displayStatus:invoicePaymentStatus(item,item)}})}/>:page==='patients'&&patientId?<PatientPage clinical={account.permissions.includes('clinical')} key={protocolAppointment?protocolAppointment.id:patientId} protocolAppointment={protocolAppointment} patient={activePatient} data={data} refresh={refresh} edit={edit} bookAppointment={id=>{setError('');setModal({booking:id});}} openInvoice={item=>setModal({invoice:item})}
+        {page==='account'?<AccountPage api={api} account={account} onChanged={()=>load(false)}/>:page==='users'?<UsersPage api={api} Dialog={Dialog} account={account} notify={notify}/>:page==='receipts'?<PaymentReceipts api={api} Dialog={Dialog} patients={data.patients}/>:page==='mail'?<SentMail api={api} Dialog={Dialog}/>:page==='tariffs'?<TariffSettings api={api} today={today}/>:page==='questionnaire'?<QuestionnaireBuilder api={api}/>:page==='patients'&&patientId&&patientView==='zahlungen'?<PatientPayments key={patientId} api={api} patientId={patientId} revision={data.invoices} openInvoice={item=>setModal({invoice:{...item,displayStatus:invoicePaymentStatus(item,item)}})}/>:page==='patients'&&patientId?<PatientPage billing={account.permissions.includes('billing')} clinical={account.permissions.includes('clinical')} key={protocolAppointment?protocolAppointment.id:patientId} protocolAppointment={protocolAppointment} patient={activePatient} data={data} refresh={refresh} edit={edit} bookAppointment={id=>{setError('');setModal({booking:id});}} openInvoice={item=>setModal({invoice:item})}
           saveEntry={savePatientEntry} removePatient={confirmPatientDeletion}
           removeEntry={item=>{setError('');setModal({confirm:{type:item.type,id:item.id,title:item.kind==='session'?'Sitzung vom '+short(item.date):item.title}});}}
           removeSessionPhoto={id=>perform(async()=>{await api('session-photos/'+id,'DELETE');await refresh();},()=>notify('Foto entfernt.'))}
@@ -622,7 +622,7 @@ function galleryGroups(patientId,entries,photos){
   }
   return [...groups.values()].filter(group=>group.photos.length).sort((a,b)=>order(b.item,a.item));
 }
-function PatientPage({clinical,patient,protocolAppointment,data,refresh,edit,bookAppointment,openInvoice,upload,uploadPhoto,removePhoto,saveEntry,removePatient,removeEntry,removeSessionPhoto,working,photoVersion}){
+function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,edit,bookAppointment,openInvoice,upload,uploadPhoto,removePhoto,saveEntry,removePatient,removeEntry,removeSessionPhoto,working,photoVersion}){
   const [newKind,setNewKind]=useState(protocolAppointment?'session':null);
   const newEntry=useRef(null);
   useEffect(()=>{
@@ -780,6 +780,7 @@ function PatientPage({clinical,patient,protocolAppointment,data,refresh,edit,boo
         })}</div>:<p className="empty">Keine Rechnungen vorhanden.</p>}
         <PatientPdfPassword key={patient.id} api={api} patientId={patient.id} practice={data.settings.practiceName||''}/>
       </section>
+      {billing&&<PatientReceiptSidebar patientId={patient.id} receipts={invoiceSummary?.receipts} error={invoiceSummaryError}/>}
       </aside>
     </div>
     {activePhoto&&<PhotoViewer photos={viewerPhotos} activeId={activePhoto} onChange={setActivePhoto} onClose={closePhoto}/>}

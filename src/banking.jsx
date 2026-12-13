@@ -146,6 +146,26 @@ function PaymentAllocations({item}){
   </>;
 }
 
+export function PatientReceiptSidebar({patientId,receipts,error}){
+  return <section className="panel" aria-label="Zahlungseingänge">
+    <div className="panelHead"><h2>Zahlungseingänge</h2>
+      <a className="outline small" href={'#patients/'+patientId+'/zahlungen'}>Details</a>
+    </div>
+    {error?<p className="empty" role="status">Zahlungseingänge konnten nicht geladen werden.</p>
+      :!receipts?<p className="empty">Zahlungseingänge werden geladen …</p>
+      :receipts.length?<ul className="patientSidebarList">
+        {receipts.map(item=><li className="patientReceiptRow" key={item.account+':'+item.id}>
+          <div className="patientSidebarItem">
+            <time dateTime={item.date}>{formatDate(item.date)}</time>
+            {item.purpose&&<span>{item.purpose}</span>}
+            <PaymentAllocations item={item}/>
+          </div>
+          <strong className="bankAmount">{formatCents(item.cents,item.currency)}</strong>
+        </li>)}
+      </ul>:<p className="empty">Keine Zahlungseingänge zugeordnet.</p>}
+  </section>;
+}
+
 function BookingTable({items}){
   return <div className="tableScroll"><table><thead><tr><th>Datum / Praxiskonto</th><th>Buchung</th><th>Betrag</th><th>Anrechnung</th></tr></thead><tbody>
     {items.map(item=><tr key={item.account+':'+item.id}>
@@ -227,11 +247,11 @@ export function PaymentReceipts({api,Dialog,patients}){
   function update(item,action){
     perform(async()=>{
       await api('banking/receipts/assignment','PUT',{account:item.account,booking:item.id,action,patient:action==='assign'?patientId:undefined});
-      return {assign:'Zahlung dem Patienten zugeordnet.',unlink:'Zuordnung gelöst.',automatic:'Automatische Zuordnung aktiviert.'}[action];
+      return {assign:'Zahlung dem Patienten zugeordnet.',unlink:'Buchung von der Anrechnung ausgeschlossen.',automatic:'Automatische Zuordnung aktiviert.'}[action];
     },()=>setSelected(null));
   }
   return <>
-    <div className="pageHead"><div><h1>Zahlungseingänge</h1><p>Buchungen Patienten zuordnen. Zahlungen werden ab Rechnungsdatum angerechnet, beginnend mit der ältesten offenen Rechnung.</p></div></div>
+    <div className="pageHead"><div><h1>Zahlungseingänge</h1><p>Buchungen Patienten zuordnen. Auch Vorauszahlungen decken offene Rechnungen, beginnend mit der ältesten.</p></div></div>
     <section className="panel receiptPanel" aria-label="CSV-Import und Zahlungseingänge">
       <div className="receiptFilters">
         {account?<div className="receiptImport">
@@ -259,12 +279,7 @@ export function PaymentReceipts({api,Dialog,patients}){
           <label>Buchungstext<input type="search" maxLength={250} value={purpose} onChange={event=>{setPurpose(event.target.value);setOffset(0);}}/></label>
           <button type="button" className="outline small" disabled={busy||!!(from&&to&&from>to)} onClick={()=>perform(async()=>{
             const result=await api('banking/receipts/automatic','POST',filters);
-            const reasons=[
-              [result.beforeInvoice,'vor dem Rechnungsdatum'],
-              [result.noOpenInvoice,'ohne offene Rechnung']
-            ].filter(([count])=>count).map(([count,label])=>count+' '+label);
-            return result.checked+' geprüft, '+result.matched+' automatisch zugeordnet, '+result.protected+' manuelle Entscheidungen beibehalten.'+
-              (reasons.length?' Ohne Anrechnung: '+reasons.join(', ')+'.':'');
+            return result.checked+' geprüft, '+result.matched+' automatisch zugeordnet, '+result.protected+' manuelle Entscheidungen beibehalten.';
           })}>Automatische Zuordnung</button>
           <button type="button" className="outline small danger" disabled={busy||!toDelete.length} onClick={()=>{
             setMutationError('');setPendingDeletion(toDelete.map(item=>({account:item.account,booking:item.id})));
@@ -281,20 +296,16 @@ export function PaymentReceipts({api,Dialog,patients}){
           <td>{formatDate(item.date)}<small className="bankCellSecondary">{item.accountLabel}</small></td>
           <td>{item.name&&<strong className="bankCellSecondary">{item.name}</strong>}{item.purpose||'—'}{item.ibans.length>0&&<small className="bankCellSecondary">{item.ibans.join(', ')}</small>}</td>
           <td className="bankAmount">{formatCents(item.cents,item.currency)}</td>
-          <td>{item.patientName?<a className="patientLink" href={'#patients/'+item.patientId}>{item.patientName}</a>:'Nicht zugeordnet'}
+          <td>{item.patientName?<a className="patientLink" href={'#patients/'+item.patientId}>{item.patientName}</a>:item.override==='unassigned'?'Ausgeschlossen · zählt nicht als Zahlung':'Nicht zugeordnet'}
             <PaymentAllocations item={item}/>
-            {item.noPriorInvoice&&<small className="bankCellSecondary">{item.oldestOpenInvoiceDate
-              ?'Älteste offene Rechnung vom '+formatDate(item.oldestOpenInvoiceDate)
-              :'Keine offene Rechnung'}</small>}
-            {item.override==='unassigned'&&<small className="bankCellSecondary">Manuell gelöst</small>}
             {item.override==='patient'&&!item.patientId&&<small className="bankCellSecondary">Patient nicht mehr verfügbar</small>}
           </td>
           <td>{item.cents>0&&<div className="therapyEntryActions">
-            <button type="button" className="outline small" disabled={busy} onClick={()=>{
+            {item.override!=='unassigned'&&<button type="button" className="outline small" disabled={busy} onClick={()=>{
               setMutationError('');setPatientId(item.patientId||'');setSelected(item);
-            }}>Patient zuordnen</button>
-            {(item.patientId||item.override==='patient')&&<button type="button" className="outline small" disabled={busy} onClick={()=>update(item,'unlink')}>Zuordnung lösen</button>}
-            {item.override&&<button type="button" className="outline small" disabled={busy} onClick={()=>update(item,'automatic')}>Automatisch zuordnen</button>}
+            }}>Patient zuordnen</button>}
+            {item.override!=='unassigned'&&<button type="button" className="outline small" disabled={busy} onClick={()=>update(item,'unlink')}>Von Zahlungen ausschließen</button>}
+            {item.override&&<button type="button" className="outline small" disabled={busy} onClick={()=>update(item,'automatic')}>{item.override==='unassigned'?'Wieder berücksichtigen':'Automatisch zuordnen'}</button>}
           </div>}</td>
         </tr>)}</tbody>
       </table></div>:<p className="empty">{data?'Keine passenden Buchungen gefunden.':'Buchungen werden geladen …'}</p>}

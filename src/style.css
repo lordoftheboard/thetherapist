@@ -315,6 +315,7 @@ dialog p + p { margin-top: 12px; }
 .patientSidebarList button { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 2px; border: 0; border-radius: 6px; background: transparent; text-align: left; }
 .patientSidebarList button:hover { background: #f7f4ff; color: var(--primary-dark); }
 .patientSidebarItem { min-width: 0; display: grid; gap: 5px; overflow-wrap: anywhere; }
+.patientReceiptRow { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: 8px; padding: 9px 2px; font-size: 13px; }
 .patientSidebarItem strong { font-size: 13px; }
 .therapyEntry[id] { scroll-margin-block-start: 16px; }
 .therapyEntry[id]:focus { outline: 2px solid #6c51e7; outline-offset: 3px; }

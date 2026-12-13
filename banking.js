@@ -40,11 +40,28 @@ function readHeader(row){
     return index<0?[]:[index];
   })]));
 }
-function csvRows(bytes){
+function readRows(input,delimiter){
+  try{
+    return parse(input,{delimiter,bom:true,trim:true,skip_empty_lines:true,relax_column_count:true,max_record_size:32000});
+  }catch(error){
+    if(error.code==='CSV_MAX_RECORD_SIZE')throw Error('Eine CSV-Zeile ist zu lang.');
+    throw Error('Die CSV-Datei ist beschädigt oder enthält nicht geschlossene Anführungszeichen.');
+  }
+}
+
+// Im P.S.K.-Export gehört die erste IBAN der Praxis. Das Gegenkonto steht im Buchungstext.
+const pskFields=readHeader(['Praxiskonto','Buchungstext','Buchungsdatum','Wertstellung','Betrag','Währung']);
+function hasPskColumns(row){
+  const [account,,date,valueDate,,currency]=row;
+  return row.length===6 && /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(normalizeIban(account)) &&
+    Boolean(date && currency) && (!valueDate||Boolean(dateValue(valueDate)));
+}
+
+function csvRows(bytes,bank){
   let input;
   try{input=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{input=new TextDecoder('windows-1252').decode(bytes);}
+  const lines=input.split(/\r?\n/,30);
   for(const delimiter of [';',',','\t']){
-    const lines=input.split(/\r?\n/,30);
     let offset=0;
     for(const line of lines){
       let fields;
@@ -53,16 +70,14 @@ function csvRows(bytes){
         if(head)fields=readHeader(head);
       }catch{}
       if(fields?.date.length&&(fields.amount.length||fields.credit.length||fields.debit.length)){
-        try{
-          const rows=parse(input.split(/\r?\n/).slice(offset+1).join('\n'),{delimiter,trim:true,skip_empty_lines:true,relax_column_count:true,max_record_size:32000});
-          return {fields,rows};
-        }catch(error){
-          if(error.code==='CSV_MAX_RECORD_SIZE')throw Error('Eine CSV-Zeile ist zu lang.');
-          throw Error('Die CSV-Datei ist beschädigt oder enthält nicht geschlossene Anführungszeichen.');
-        }
+        return {fields,rows:readRows(input.split(/\r?\n/).slice(offset+1).join('\n'),delimiter)};
       }
       offset++;
     }
+  }
+  if(bank==='bawag'){
+    const rows=readRows(input,';');
+    if(rows.some(hasPskColumns))return {fields:pskFields,rows,headerlessPsk:true};
   }
   throw Error('CSV-Spalten nicht erkannt. Benötigt werden Buchungsdatum und Betrag oder Soll/Haben.');
 }
@@ -103,7 +118,7 @@ function findIbans(text,own){
   return [...matches].sort();
 }
 function parseBookings(bytes,account){
-  const {fields,rows}=csvRows(bytes);
+  const {fields,rows,headerlessPsk}=csvRows(bytes,account.bank);
   if(rows.length>15000)throw Error('Bitte höchstens 15.000 Buchungen je Datei importieren.');
   const result=[],invalidRows=[];
   rows.forEach((row,index)=>{
@@ -117,7 +132,7 @@ function parseBookings(bytes,account){
     const direction=normalize(value('direction'));
     if(cents!==null&&['s','soll','debit','dbit','d'].includes(direction))cents=-Math.abs(cents);
     const currency=(value('currency')||'EUR').toUpperCase();
-    if(!date||cents===null||!/^[A-Z]{3}$/.test(currency)){
+    if(!date||cents===null||!/^[A-Z]{3}$/.test(currency)||(headerlessPsk&&!hasPskColumns(row))){
       if(row.some(cell=>cell.trim()))invalidRows.push(index+1);
       return;
     }
@@ -204,20 +219,10 @@ export function reportsFor(db,records,withSource=false){
     const available=receivableInvoices(report.invoices).filter(invoice=>invoice.status==='Offen'&&invoice.cents>invoice.allocatedCents)
       .sort((a,b)=>chronological(a,b)||compareInvoicesDescending(b,a));
     let target=0;
-    const assigned=[];
     for(const booking of report.bookings){
-      if(booking.cents>0&&(!available[target]||available[target].date>booking.date)){
-        booking.noPriorInvoice=true;
-        booking.oldestOpenInvoiceDate=available[target]?.date;
-        if(!booking.override){
-          unmatched.push(booking);
-          continue;
-        }
-      }
-      assigned.push(booking);
       if(booking.cents<=0||booking.currency!=='EUR')continue;
       let remaining=booking.cents;
-      while(remaining>0&&target<available.length&&available[target].date<=booking.date){
+      while(remaining>0&&target<available.length){
         const invoice=available[target];
         const allocation=Math.min(remaining,invoice.cents-invoice.allocatedCents);
         if(allocation>0){
@@ -245,7 +250,7 @@ export function reportsFor(db,records,withSource=false){
       }
     }
     report.invoices.sort((a,b)=>chronological(b,a)||(b.number||'').localeCompare(a.number||''));
-    report.bookings=assigned.reverse();
+    report.bookings.reverse();
   }
   return {reports,unmatched:unmatched.reverse().sort((a,b)=>chronological(b,a))};
 }
@@ -327,8 +332,6 @@ export function registerBanking(app,records){
     res.json({
       checked:pending.length,
       matched:pending.filter(booking=>booking.patientId).length,
-      beforeInvoice:pending.filter(booking=>booking.oldestOpenInvoiceDate>booking.date).length,
-      noOpenInvoice:pending.filter(booking=>booking.noPriorInvoice&&!booking.oldestOpenInvoiceDate).length,
       protected:rows.length-pending.length
     });
   });
@@ -384,8 +387,13 @@ export function registerBanking(app,records){
     const report=reportsFor(req.db,records).reports.get(req.params.id);
     if(!report)return res.sendStatus(404);
     if(req.query.summary==='1'){
-      const {openCents,invoices}=report;
-      return res.json({openCents,invoices:invoices.map(({id,status,allocatedCents,openCents,creditedCents})=>({id,status,allocatedCents,openCents,creditedCents}))});
+      const {openCents,invoices,bookings}=report;
+      return res.json({
+        openCents,
+        invoices:invoices.map(({id,status,allocatedCents,openCents,creditedCents})=>({id,status,allocatedCents,openCents,creditedCents})),
+        receipts:bookings.filter(item=>item.cents>0).map(({id,account,date,cents,currency,purpose,allocations,unallocatedCents})=>
+          ({id,account,date,cents,currency,purpose,allocations,unallocatedCents}))
+      });
     }
     res.json(report);
   });

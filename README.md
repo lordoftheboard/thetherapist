@@ -208,11 +208,13 @@ Beim Speichern wird eine gezeichnete Unterschrift verlangt. Die Anwendung erzeug
 
 Unter **Einstellungen → Praxiskonten** wird je Konto die eigene IBAN und das Bankprofil hinterlegt. In der Patientenakte kann eine Patienten-IBAN gespeichert werden. Der CSV-Import unterstützt übliche Bezeichnungen für Buchungstag, Betrag bzw. Soll/Haben, Währung, Buchungstext, Gegenkonto und Transaktions-ID. Er erkennt Semikolon, Komma und Tabulator. BAWAG-Importe berücksichtigen zusätzlich Kontonummern im Buchungstext. Wenn vorhanden, wird eine Gegenkonto-Spalte bevorzugt. Eine eindeutige Rechnungsnummer im Text kann bei fehlendem Gegenkonto zur Zuordnung dienen. Unklare Zuordnungen bleiben in den Einstellungen einsehbar.
 
+Für **BAWAG P.S.K.** erkennt der Import auch Umsatzlisten ohne Kopfzeile. Die sechs durch Semikolon getrennten Spalten enthalten die eigene IBAN, den Buchungstext, das Buchungsdatum, die Wertstellung, den Betrag und die Währung. Der Abgleich verwendet das Buchungsdatum und sucht die IBAN des Zahlungspartners im Buchungstext.
+
 Buchungen werden pro Praxiskonto anhand ihrer Bank-Transaktions-ID dedupliziert. Fehlt diese, vergleicht der Import die normalisierten Buchungsdaten und die Anzahl gleichlautender Zeilen. Mehrere identische Buchungen innerhalb derselben Datei bleiben erhalten. Separate Buchungen, die über unterschiedliche Dateien hinweg identisch aussehen und keine Bank-ID haben, lassen sich nur anhand ihrer Häufigkeit im Export unterscheiden.
 
-Im Dashboard zählen offene Restbeträge aus gestellten Rechnungen. Entwürfe und stornierte Rechnungen bleiben außen vor. Zugeordnete EUR-Gutschriften mit Rechnungsnummer gehen auf die betreffende Rechnung. Ohne Referenz werden sie ab Rechnungsdatum auf die ältesten gestellten Rechnungen angerechnet. Manuell als bezahlt markierte Rechnungen tragen keinen Ausstand bei. Die Detailseite zeigt auch nicht angerechnete und negative Buchungen des Patienten. Die App importiert Dateien lokal auf dem App-Server und verbindet sich dabei mit keiner Bank.
+Im Dashboard zählen offene Restbeträge aus gestellten Rechnungen. Entwürfe und stornierte Rechnungen bleiben außen vor. Zugeordnete EUR-Zahlungen werden auf die ältesten offenen Rechnungen angerechnet. Das gilt auch für Vorauszahlungen. Manuell als bezahlt markierte Rechnungen tragen keinen Ausstand bei. Die Detailseite zeigt auch nicht angerechnete und negative Buchungen des Patienten. Die App importiert Dateien lokal auf dem App-Server und verbindet sich dabei mit keiner Bank.
 
-Gutschriften vor dem Datum der ersten gestellten Rechnung erscheinen bereits unter den zugeordneten Buchungen. Wenn es sich tatsächlich um eine Vorauszahlung handelt, kann die Praxis dort eine offene Rechnung auswählen oder eine solche Zuordnung wieder lösen.
+Unter **Zahlungseingänge** lässt sich eine Buchung von der Anrechnung ausschließen. Der Ausschluss bleibt bei der automatischen Zuordnung und beim erneuten Import erhalten, bis die Buchung wieder berücksichtigt wird.
 
 ### Rechnungen per E-Mail
 
