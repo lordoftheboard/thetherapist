@@ -9,7 +9,7 @@ import {PatientDocuments,PatientImport} from './documents.jsx';
 import {patientNumberLabel} from '../payment-qr.js';
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Download, NotebookText, ClipboardPen, SwitchCamera, MessagesSquare, ClipboardList, Lightbulb, Landmark, Activity, ArrowRight, Bell, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, LayoutDashboard, LogOut, Mail, Menu, Plus, Receipt, Search, Settings, Users, X, MoveUpRight, CircleHelp, PanelTop, Pin, PinOff, Upload, Tags, Trash2, UserCog, KeyRound} from 'lucide-react';
+import {Download, NotebookText, ClipboardPen, SwitchCamera, MessagesSquare, ClipboardList, Lightbulb, Landmark, Activity, ArrowRight, Bell, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, LayoutDashboard, LogOut, Mail, Menu, Plus, Receipt, Search, Settings, Users, X, MoveUpRight, CircleHelp, PanelTop, ChevronFirst, ChevronLast, Pin, PinOff, Upload, Tags, Trash2, UserCog, KeyRound} from 'lucide-react';
 import '@fontsource/inter/latin-400.css';
 import '@fontsource/inter/latin-500.css';
 import '@fontsource/inter/latin-600.css';
@@ -299,6 +299,7 @@ function App(){
   const invoiceMailButton=useRef(null);
   const [account,setAccount]=useState(null), [ready,setReady]=useState(false), [demoAvailable,setDemoAvailable]=useState(false);
   const [data,setData]=useState(blank), [route,setRoute]=useState(currentRoute), [photoVersion,setPhotoVersion]=useState(0), [modal,setModal]=useState(null), [error,setError]=useState(''), [toast,setToast]=useState('');
+  const [navigationCollapsed,setNavigationCollapsed]=useState(false);
   const [query,setQuery]=useState(''), [search,setSearch]=useState(false), [menu,setMenu]=useState(false), [profile,setProfile]=useState(false), [working,setWorking]=useState(false);
   const [section,patientId,patientView,appointmentId]=route.split('/');
   const protocolAppointment=patientView==='protokoll'?data.appointments.find(item=>item.id===appointmentId&&item.patient===patientId&&!item.cancelled):undefined;
@@ -486,18 +487,26 @@ function App(){
   const draftInvoice=invoice&&isDraftInvoice(invoice);
   const hasCredit=invoice&&data.invoices.some(item=>item.creditFor===invoice.id&&isIssuedInvoice(item));
   const correctable=invoice&&isIssuedInvoice(invoice)&&!hasCredit;
-  return <div className="shell">
+  return <div className="shell" data-navigation-collapsed={navigationCollapsed}>
     {menu&&<button aria-label="Menü schließen" className="mobileOverlay" onClick={()=>setMenu(false)}/>}
-    <aside className={'sidebar '+(menu?'visible':'')}>
-      <Brand/>
+    <aside id="practice-sidebar" className={'sidebar '+(menu?'visible':'')}>
+      <div className="sidebarHeader">
+        <Brand/>
+        <button type="button" className="iconBtn desktopNavigationToggle" aria-controls="practice-sidebar"
+          aria-expanded={!navigationCollapsed} aria-label={navigationCollapsed?'Menü ausklappen':'Menü einklappen'}
+          onClick={()=>setNavigationCollapsed(collapsed=>!collapsed)}>
+          {navigationCollapsed?<ChevronLast size={18}/>:<ChevronFirst size={18}/>}
+        </button>
+      </div>
       <div className="workspace"><span className="workspaceIcon"><PanelTop size={18}/></span><div><b>{practiceName}</b><small>{account.demo?'Demo-Praxis':'Arbeitsbereich'}</small></div></div>
-      <nav aria-label="Hauptnavigation"><small className="navLabel">ARBEITSBEREICH</small>{visibleNav.filter(([id])=>!['findings','questionnaire','tariffs','mail','settings','users','account'].includes(id)).map(([id,label,Icon])=><button key={id} className={page===id?'active':''} aria-current={page===id?'page':undefined} onClick={()=>navigate(id)}><Icon size={19}/>{label}{id===page&&<span className="navDot"/>}</button>)}
+      <nav aria-label="Hauptnavigation"><small className="navLabel">ARBEITSBEREICH</small>{visibleNav.filter(([id])=>!['findings','questionnaire','tariffs','mail','settings','users','account'].includes(id)).map(([id,label,Icon])=><button key={id} aria-label={label} title={label} className={page===id?'active':''} aria-current={page===id?'page':undefined} onClick={()=>navigate(id)}><Icon size={19}/><span className="navText">{label}</span>{id===page&&<span className="navDot"/>}</button>)}
       <small className="navLabel second">VERWALTUNG</small>
-      {visibleNav.filter(([id])=>['questionnaire','tariffs','mail','settings','users'].includes(id)).map(([id,label,Icon])=><button key={id} className={page===id?'active':''} aria-current={page===id?'page':undefined} onClick={()=>navigate(id)}><Icon size={19}/>{label}</button>)}</nav>
-      <div className="sidebarBottom"><button className="help" onClick={()=>setModal({help:true})}><CircleHelp size={18}/> Hilfe & Informationen</button><button className="profile" aria-expanded={profile} onClick={()=>setProfile(!profile)}><Avatar name={therapistName} color="pink"/><span><b>{therapistName}</b><small>{account.roleLabel}</small></span><ChevronDown size={16}/></button>{profile&&<div className="profileMenu"><button className="outline" onClick={()=>navigate('account')}><KeyRound size={16}/> Mein Konto</button><button className="outline" onClick={logout}><LogOut size={16}/> Abmelden</button></div>}</div>
+      {visibleNav.filter(([id])=>['questionnaire','tariffs','mail','settings','users'].includes(id)).map(([id,label,Icon])=><button key={id} aria-label={label} title={label} className={page===id?'active':''} aria-current={page===id?'page':undefined} onClick={()=>navigate(id)}><Icon size={19}/><span className="navText">{label}</span></button>)}</nav>
+      <div className="sidebarBottom"><button className="help" aria-label="Hilfe & Informationen" title="Hilfe & Informationen" onClick={()=>setModal({help:true})}><CircleHelp size={18}/><span className="navText">Hilfe & Informationen</span></button><button className="profile" aria-label="Profilmenü" title="Profilmenü" aria-expanded={profile} onClick={()=>setProfile(!profile)}><Avatar name={therapistName} color="pink"/><span><b>{therapistName}</b><small>{account.roleLabel}</small></span><ChevronDown size={16}/></button>{profile&&<div className="profileMenu"><button className="outline" aria-label="Mein Konto" title="Mein Konto" onClick={()=>navigate('account')}><KeyRound size={16}/><span className="navText">Mein Konto</span></button><button className="outline" aria-label="Abmelden" title="Abmelden" onClick={logout}><LogOut size={16}/><span className="navText">Abmelden</span></button></div>}</div>
     </aside>
     <div className="appMain">
-      <header className="topbar"><div className="crumb"><button className="iconBtn menuToggle" aria-label="Menü öffnen" onClick={()=>setMenu(true)}><Menu size={22}/></button><span>Praxis</span><ChevronRight size={14}/><b>{nav.find(item=>item[0]===page)?.[1]}</b></div><div className="topActions"><button className="searchButton" aria-label="Patienten suchen" onClick={()=>{setQuery('');setSearch(true);}}><Search size={17}/><span>Suche …</span><kbd>⌘ K</kbd></button><button className="iconBtn bell" aria-label="Erinnerungen öffnen" onClick={()=>navigate('reminders')}><Bell size={20}/><i/></button></div></header>
+      <header className="topbar"><div className="crumb"><button className="iconBtn menuToggle" aria-label="Menü öffnen" onClick={()=>setMenu(true)}><Menu size={22}/></button>
+        <span>Praxis</span><ChevronRight size={14}/><b>{nav.find(item=>item[0]===page)?.[1]}</b></div><div className="topActions"><button className="searchButton" aria-label="Patienten suchen" onClick={()=>{setQuery('');setSearch(true);}}><Search size={17}/><span>Suche …</span><kbd>⌘ K</kbd></button><button className="iconBtn bell" aria-label="Erinnerungen öffnen" onClick={()=>navigate('reminders')}><Bell size={20}/><i/></button></div></header>
       <main>
         {page==='account'?<AccountPage api={api} account={account} onChanged={()=>load(false)}/>:page==='users'?<UsersPage api={api} Dialog={Dialog} account={account} notify={notify}/>:page==='receipts'?<PaymentReceipts api={api} Dialog={Dialog} patients={data.patients}/>:page==='mail'?<SentMail api={api} Dialog={Dialog}/>:page==='tariffs'?<TariffSettings api={api} today={today}/>:page==='questionnaire'?<QuestionnaireBuilder api={api}/>:page==='patients'&&patientId&&patientView==='zahlungen'?<PatientPayments key={patientId} api={api} patientId={patientId} revision={data.invoices} openInvoice={item=>setModal({invoice:{...item,displayStatus:invoicePaymentStatus(item,item)}})}/>:page==='patients'&&patientId?<PatientPage billing={account.permissions.includes('billing')} clinical={account.permissions.includes('clinical')} key={protocolAppointment?protocolAppointment.id:patientId} protocolAppointment={protocolAppointment} patient={activePatient} data={data} refresh={refresh} edit={edit} bookAppointment={id=>{setError('');setModal({booking:id});}} openInvoice={item=>setModal({invoice:item})}
           saveEntry={savePatientEntry} removePatient={confirmPatientDeletion}

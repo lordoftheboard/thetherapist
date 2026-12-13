@@ -283,7 +283,7 @@ dialog p + p { margin-top: 12px; }
 .therapyNotesLabel { display: grid; gap: 6px; font-size: 12px; font-weight: 600; }
 .therapyNotesLabel textarea { width: 100%; min-width: 0; resize: vertical; padding: 10px 12px; border: 1px solid #e5e0f0; border-radius: 8px; background: #fdfcff; color: #24233a; line-height: 1.5; font-size: 14px; }
 .therapyEntryActions { display: flex; flex-wrap: wrap; gap: 7px; }
-.therapyLayout[data-sidebar-pinned='false'] { grid-template-columns: minmax(0,1fr) 44px; column-gap: 8px; }
+.therapyLayout[data-sidebar-pinned='false'] { grid-template-columns: minmax(0,1fr) 44px; column-gap: 0; }
 .patientSidebarDock { position: sticky; top: 12px; min-width: 0; z-index: 2; }
 .patientSidebarRail { display: grid; justify-items: center; gap: 4px; padding: 5px 0; }
 .patientSidebarToolbar { padding: 8px; display: flex; justify-content: flex-end; }
@@ -690,3 +690,19 @@ dialog.documentViewer .dialogBody { max-height: 92vh; display: flex; flex-direct
 .documentText { margin: 0; padding: 16px 20px; border: 1px solid var(--border); border-radius: 8px; background: #fff; font: 14px/1.55 Inter,sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
 .documentText p { margin: 0 0 .5em; white-space: pre-wrap; }
 .documentText h3 { margin: .8em 0 .4em; }
+
+.sidebarHeader { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.sidebarHeader .brand { padding-inline: 0; }
+.sidebarHeader .desktopNavigationToggle { width: 30px; }
+@media (min-width: 961px) {
+  .shell[data-navigation-collapsed='true'] { grid-template-columns: 58px minmax(0,1fr); }
+  [data-navigation-collapsed='true'] > .sidebar { padding-inline: 8px; }
+  [data-navigation-collapsed='true'] .sidebarHeader { flex-direction: column-reverse; gap: 8px; }
+  [data-navigation-collapsed='true'] .sidebar :is(.brand b,.workspace,.navLabel,.navText,.navDot,.profile > span:nth-child(2),.profile > svg) { display: none; }
+  [data-navigation-collapsed='true'] .sidebar nav { margin-top: 20px; }
+  [data-navigation-collapsed='true'] .sidebar :is(nav button,.help,.profile,.profileMenu .outline) { justify-content: center; padding-inline: 0; }
+  [data-navigation-collapsed='true'] .profileMenu { position: static; margin-top: 5px; }
+}
+@media (max-width: 960px) {
+  .sidebarHeader .desktopNavigationToggle { display: none; }
+}
