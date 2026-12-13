@@ -41,3 +41,7 @@ export function draftSessionIds(invoices,patientId){
 export function isDocumentedSession(session,patientId,today){
   return session?.kind==='session'&&!session.planned&&session.patient===patientId&&session.date<=today;
 }
+
+export function isBillableSession(session,patientId,today){
+  return isDocumentedSession(session,patientId,today)&&!session.freeOfCharge;
+}

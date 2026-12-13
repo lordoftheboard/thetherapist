@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {isDraftInvoice,isIssuedInvoice,invoicedSessionIds,isDocumentedSession} from './invoice-units.js';
+import {isDraftInvoice,isIssuedInvoice,invoicedSessionIds,isBillableSession} from './invoice-units.js';
 import {priceSessions,TariffError} from './tariffs.js';
 import {invoicePresentation} from './invoice-pdf.js';
 import {nextInvoiceNumber as nextNumber,invoiceDocuments} from './db/billing.js';
@@ -45,7 +45,7 @@ export function registerInvoiceLifecycle(app,{get,save,records,setting,today}){
         const ids=current.sessionIds||[];
         const assigned=invoicedSessionIds(invoices,current.patient,current.id);
         const sessions=ids.map(session=>get(db,'findings',session));
-        if(sessions.some(session=>!isDocumentedSession(session,current.patient,date)))throw new InvoiceActionError('Mindestens eine ausgewählte Behandlung ist nicht mehr verfügbar.');
+        if(sessions.some(session=>!isBillableSession(session,current.patient,date)))throw new InvoiceActionError('Mindestens eine ausgewählte Behandlung ist nicht mehr verfügbar.');
         if(ids.some(session=>assigned.has(session)))throw new InvoiceActionError('Mindestens eine Behandlung wurde bereits verrechnet.');
         const priced=ids.length?priceSessions(db,sessions):null;
         const amount=priced?priced.totalCents/100:current.amount;

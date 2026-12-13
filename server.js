@@ -6,7 +6,7 @@ import {registerInvoiceLifecycle,snapshotLegacyInvoices} from './invoice-lifecyc
 import {invoicePresentation,registerInvoicePdf} from './invoice-pdf.js';
 import {registerTariffs,priceSessions,TariffError} from './tariffs.js';
 import {therapyTypes,defaultTherapyType,positionModes} from './tariff-types.js';
-import {isDraftInvoice,invoicedSessionIds,draftSessionIds,isDocumentedSession,sessionDurations,defaultSessionDuration,sessionStart} from './invoice-units.js';
+import {isDraftInvoice,invoicedSessionIds,draftSessionIds,isBillableSession,sessionDurations,defaultSessionDuration,sessionStart} from './invoice-units.js';
 import {normalizeIban,validIban,registerBanking} from './banking.js';
 import {registerCardPayments,cardPaymentSummary} from './payments/routes.js';
 import {registerDocuments} from './documents.js';
@@ -444,8 +444,8 @@ app.get('/api/data',(req,res)=>{
   if(!can(req.user.role,'clinical')){
     // Ohne klinische Berechtigung nur die für die Abrechnung nötigen Angaben
     // zu Behandlungen, keine Inhalte aus Verlauf, Anamnese und Befunden.
-    data.findings=data.findings.filter(item=>item.kind==='session').map(({id,patient,kind,date,time,duration,therapy,houseVisit,planned,revision})=>
-      ({id,patient,kind,date,time,duration,therapy,houseVisit,planned,revision}));
+    data.findings=data.findings.filter(item=>item.kind==='session').map(({id,patient,kind,date,time,duration,therapy,houseVisit,freeOfCharge,planned,revision})=>
+      ({id,patient,kind,date,time,duration,therapy,houseVisit,freeOfCharge,planned,revision}));
     data.sessionPhotos=data.sessionPhotos.filter(photo=>photo.type==='appointments');
     data.anamnesisScans=[];
   }
@@ -495,6 +495,7 @@ app.post('/api/records/:type',(req,res)=>{
       const therapy=req.body.therapy??old?.therapy??defaultTherapyType;
       if(!Object.hasOwn(therapyTypes,therapy))return res.status(400).json({error:'Bitte eine gültige Therapieart auswählen.'});
       record.therapy=therapy;
+      record.freeOfCharge=(req.body.freeOfCharge??old?.freeOfCharge)===true;
     }
     if(kind==='diagnosis'&&!record.notes) return res.status(400).json({error:'Bitte trage deine Dokumentation ein.'});
   }
@@ -532,7 +533,7 @@ app.post('/api/records/:type',(req,res)=>{
       }
       const currentDate=berlin();
       const sessions=sessionIds.map(id=>get(req.db,'findings',id));
-      if(sessions.some(session=>!isDocumentedSession(session,record.patient,currentDate))){
+      if(sessions.some(session=>!isBillableSession(session,record.patient,currentDate))){
         req.db.exec('ROLLBACK');
         return res.status(400).json({error:'Bitte nur dokumentierte Behandlungen dieses Patienten auswählen.'});
       }
@@ -559,7 +560,18 @@ app.post('/api/records/:type',(req,res)=>{
       throw error;
     }
   }
-  if(type==='appointments'&&!old&&req.body.quickBooking===true){
+  if(type==='findings'&&old&&record.kind==='session'&&record.freeOfCharge!==!!old.freeOfCharge){
+    req.db.exec('BEGIN IMMEDIATE');
+    try{
+      const invoices=records(req.db,'invoices');
+      if(invoicedSessionIds(invoices,old.patient).has(old.id)||draftSessionIds(invoices,old.patient).has(old.id)){
+        req.db.exec('ROLLBACK');
+        return res.status(409).json({error:'Die Behandlung ist einer Rechnung zugeordnet. Entferne sie zuerst aus dem Entwurf oder korrigiere die ausgestellte Rechnung.'});
+      }
+      save(req.db,type,record,{expectedRevision:revision??old.revision});
+      req.db.exec('COMMIT');
+    }catch(error){req.db.exec('ROLLBACK');throw error;}
+  }else if(type==='appointments'&&!old&&req.body.quickBooking===true){
     const from=berlinTimestamp(record.date,record.time);
     const to=from+record.duration*60000;
     if(from<=Date.now()) return res.status(409).json({error:'Dieses Zeitfenster liegt bereits in der Vergangenheit.'});

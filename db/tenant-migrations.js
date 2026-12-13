@@ -530,5 +530,12 @@ export const tenantMigrations=[
         DROP TABLE photo_placeholders;
       `);
     }
+  },
+  {
+    version:11,
+    name:'Gratisbehandlungen',
+    up(db){
+      db.exec('ALTER TABLE findings ADD COLUMN free_of_charge INTEGER');
+    }
   }
 ];

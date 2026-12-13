@@ -19,7 +19,7 @@ import '@fontsource/manrope/latin-600.css';
 import '@fontsource/manrope/latin-700.css';
 import '@fontsource/manrope/latin-800.css';
 import './style.css';
-import {compareInvoicesDescending,invoiceState,invoiceTitle,isDraftInvoice,isIssuedInvoice,invoicedSessionIds,draftSessionIds,isDocumentedSession,sessionDurations,defaultSessionDuration,sessionStart} from '../invoice-units.js';
+import {compareInvoicesDescending,invoiceState,invoiceTitle,isDraftInvoice,isIssuedInvoice,invoicedSessionIds,draftSessionIds,isBillableSession,sessionDurations,defaultSessionDuration,sessionStart} from '../invoice-units.js';
 import {BankSettings, OutstandingCard, PatientBalance, PatientPayments, PatientReceiptSidebar, PaymentReceipts, formatCents, invoicePaymentStatus, usePatientInvoiceSummary} from './banking.jsx';
 import {defaultTherapyType,therapyTypes,positionModes} from '../tariff-types.js';
 import {TariffSettings,InvoicePositionTable,InvoiceQuote} from './tariffs.jsx';
@@ -618,8 +618,7 @@ const documentationKinds={
   session:{label:'Behandlung',icon:MessagesSquare,color:'mint'},
   anamnesis:{label:'Anamnese',icon:ClipboardList,color:'blue'},
   diagnosis:{label:'Hypothese/Diagnose',icon:Lightbulb,color:'orange'},
-  // Aus dem Import von Patientenordnern: nicht verrechenbar, keine Behandlung.
-  note:{label:'Verlaufsnotiz',icon:NotebookText,color:'pink'}
+  note:{label:'Notiz',icon:NotebookText,color:'pink'}
 };
 function galleryGroups(patientId,entries,photos){
   const groups=new Map(entries.map(item=>[item.type+':'+item.id,{item,photos:[]}]));
@@ -733,7 +732,7 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
   const entryProps={patientName:patient.name,treatmentRates:data.treatmentRates||[],saveEntry,removeEntry,upload,uploadPhoto,working,openPhoto,invoiced,draftSessions,setFullscreenSidebar};
   const durations=new Map();
   for(const item of documentation){
-    if(!isDocumentedSession(item,patient.id,today)||invoiced.has(item.id))continue;
+    if(!isBillableSession(item,patient.id,today)||invoiced.has(item.id))continue;
     const duration=sessionDurations.includes(item.duration)?item.duration:0;
     durations.set(duration,(durations.get(duration)||0)+1);
   }
@@ -845,6 +844,7 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
                   <button className="primary small" disabled={!!newKind} onClick={()=>setNewKind('session')}><MessagesSquare size={16} aria-hidden="true"/> Neue Behandlung</button>
                   <button className="outline small" disabled={!!newKind} onClick={()=>setNewKind('anamnesis')}><ClipboardList size={16} aria-hidden="true"/> Anamnese erfassen</button>
                   <button className="outline small" disabled={!!newKind} onClick={()=>setNewKind('diagnosis')}><Lightbulb size={16} aria-hidden="true"/> Hypothese/Diagnose erfassen</button>
+                  <button className="outline small" disabled={!!newKind} onClick={()=>setNewKind('note')}><NotebookText size={16} aria-hidden="true"/> Notiz erfassen</button>
                 </div>
               </div>
               {newKind&&<div className="inlineNewEntry" ref={newEntry}><TherapyEntry key={newKind} item={{
@@ -926,6 +926,7 @@ function TherapyEntry({item,patientName,treatmentRates,saveEntry,removeEntry,upl
   const notesField=useRef(null);
   const [notesExpanded,setNotesExpanded]=useState(()=>!item.id);
   const [confirmExit,setConfirmExit]=useState(false);
+  const [confirmFree,setConfirmFree]=useState(false);
   const showExitPrompt=useCallback(dialog=>{if(dialog&&!dialog.open)dialog.showModal();},[]);
   const fullscreenNotesField=useRef(null);
   function continueEditing(){
@@ -978,9 +979,9 @@ function TherapyEntry({item,patientName,treatmentRates,saveEntry,removeEntry,upl
       </li>)}
     </ul>;
   const discardDisabled=working||(!finish&&draft===savedDraft.current&&!pendingPhotos.length);
-  function saveDraft(complete=false){
+  function saveDraft(complete=false,entry=draft){
     if(missingRate)return;
-    saveEntry(item.type,{...draft,complete},saved=>{
+    saveEntry(item.type,{...entry,complete},saved=>{
       savedDraft.current=saved;
       setDraft(saved);
       setPendingPhotos([]);
@@ -1006,6 +1007,7 @@ function TherapyEntry({item,patientName,treatmentRates,saveEntry,removeEntry,upl
           <time dateTime={draft.date+(draft.time?'T'+draft.time:'')}>{short(draft.date)}{draft.time?' · '+draft.time+' Uhr':''}</time>
           {item.kind==='session'&&draft.duration&&<span>{draft.duration} min</span>}
           {draft.houseVisit&&<span>Hausbesuch</span>}
+          {draft.freeOfCharge&&<Status value="Gratis"/>}
         </div>
         {(!isFinding||item.kind!=='session')&&<h3>{draft.title}</h3>}
       </div>
@@ -1061,6 +1063,8 @@ function TherapyEntry({item,patientName,treatmentRates,saveEntry,removeEntry,upl
       {session&&item.planned&&draft.date<=today&&<button type={fullscreen?'button':'submit'} value="complete" onClick={fullscreen?()=>saveFullscreen(true):undefined} className="outline small" disabled={working||missingRate}>Als Behandlung dokumentieren</button>}
       <button type="button" className="outline small" disabled={discardDisabled} onClick={()=>{discardChanges();if(fullscreen)closeNotes();}}>Verwerfen</button>
       {photoActions}
+      {session&&!deleteBlocked&&<button type="button" className="outline small" disabled={working} aria-haspopup="dialog"
+        onClick={()=>setConfirmFree(true)}>{draft.freeOfCharge?'Gratis-Markierung aufheben':'Als gratis markieren'}</button>}
       {item.id&&<>
         {deleteBlocked?<span className="therapyMeta">{deleteBlocked}</span>:<button type="button" className="outline danger small" aria-haspopup="dialog" disabled={working} onClick={()=>removeEntry(item)}><Trash2 size={15}/> Eintrag löschen</button>}
       </>}
@@ -1073,7 +1077,7 @@ function TherapyEntry({item,patientName,treatmentRates,saveEntry,removeEntry,upl
     {entryHeader}
     {!notesExpanded&&questionnaireActions}
     {details&&entryDetails}
-    <label className="therapyNotesLabel">{notesLabel}<textarea ref={notesField} rows={6} required={item.kind==='diagnosis'} maxLength={20000} value={draft.notes||''} onChange={event=>change('notes',event.target.value)} placeholder={item.kind==='anamnesis'?'Beschwerden, Vorgeschichte und relevante Angaben …':item.kind==='diagnosis'?'Hypothese oder Diagnose mit Begründung …':'Beobachtungen, Maßnahmen und nächste Schritte …'}/></label>
+    <label className="therapyNotesLabel">{notesLabel}<textarea ref={notesField} rows={6} required={item.kind==='diagnosis'} maxLength={20000} value={draft.notes||''} onChange={event=>change('notes',event.target.value)} placeholder={item.kind==='anamnesis'?'Beschwerden, Vorgeschichte und relevante Angaben …':item.kind==='diagnosis'?'Hypothese oder Diagnose mit Begründung …':item.kind==='note'?'Notiz schreiben …':'Beobachtungen, Maßnahmen und nächste Schritte …'}/></label>
     {!notesExpanded&&entryActions(false)}
     {!notesExpanded&&selectedPhotos}
     {!notesExpanded&&entryAttachments}
@@ -1117,6 +1121,18 @@ function TherapyEntry({item,patientName,treatmentRates,saveEntry,removeEntry,upl
           </div>
         </div>
       </dialog>}
+    </Dialog>}
+    {confirmFree&&<Dialog title={draft.freeOfCharge?'Gratis-Markierung aufheben?':'Behandlung als gratis markieren?'} onClose={()=>setConfirmFree(false)}>
+      <p>{draft.freeOfCharge?'Die Behandlung kann danach wieder verrechnet werden.':'Die Behandlung bleibt im Verlauf und wird bei der Abrechnung nicht berücksichtigt.'}</p>
+      <div className="dialogActions">
+        <button type="button" className="outline" onClick={()=>setConfirmFree(false)}>Abbrechen</button>
+        <button type="button" className="primary" disabled={working} onClick={()=>{
+          const entry={...draft,freeOfCharge:!draft.freeOfCharge};
+          setConfirmFree(false);
+          if(item.id&&draft===savedDraft.current)saveDraft(false,entry);
+          else setDraft(entry);
+        }}>{draft.freeOfCharge?'Markierung aufheben':'Als gratis markieren'}</button>
+      </div>
     </Dialog>}
   </>;
 }
@@ -1198,7 +1214,7 @@ function RecordFields({type,form,patients,findings,invoices,change}){
 function InvoiceSessionFields({form,findings,invoices,change}){
   const selected=form.sessionIds||[];
   const billed=invoicedSessionIds(invoices,form.patient,form.id);
-  const sessions=findings.filter(item=>isDocumentedSession(item,form.patient,today)&&(!billed.has(item.id)||selected.includes(item.id))).sort((a,b)=>order(b,a));
+  const sessions=findings.filter(item=>isBillableSession(item,form.patient,today)&&(!billed.has(item.id)||selected.includes(item.id))).sort((a,b)=>order(b,a));
   const missing=selected.filter(id=>!sessions.some(session=>session.id===id));
   if(!sessions.length&&!missing.length)return <p>Für diesen Patienten sind keine unverrechneten Behandlungen verfügbar.</p>;
   const allSelected=sessions.every(session=>selected.includes(session.id));

@@ -37,7 +37,7 @@ export const entities={
     fields:[
       ['patient','patient','text'],['kind','kind','text'],['title','title','text'],['date','date','text'],
       ['time','time','text'],['duration','duration','int'],['therapy','therapy','text'],['houseVisit','house_visit','bool'],
-      ['planned','planned','bool'],['notes','notes','text'],['created','created','int']
+      ['planned','planned','bool'],['freeOfCharge','free_of_charge','bool'],['notes','notes','text'],['created','created','int']
     ]
   },
   invoices:{

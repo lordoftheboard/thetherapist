@@ -18,7 +18,7 @@ export const tenantColumns={
   patients:{id:S,revision:S,name:X,email:X,phone:X,birth:X,sms:S,iban:X,street:X,postcode:X,city:X,country:X,
     email_consent_address:X,email_alternate:X,date:S,legacy:X,number:S},
   appointments:{id:S,revision:S,patient:S,date:S,time:S,duration:S,title:X,sms:S,notes:X,cancelled:S,house_visit:S,legacy:X},
-  findings:{id:S,revision:S,patient:S,kind:S,title:X,date:S,time:S,duration:S,therapy:X,house_visit:S,planned:S,notes:X,created:S,legacy:X},
+  findings:{id:S,revision:S,patient:S,kind:S,title:X,date:S,time:S,duration:S,therapy:X,house_visit:S,free_of_charge:S,planned:S,notes:X,created:S,legacy:X},
   invoices:{id:S,revision:S,patient:S,title:X,date:S,amount_cents:S,status:S,number:S,position_mode:S,credit_for:S,
     reference_number:S,cancelled_on:S,legacy:X},
   invoice_sessions:{invoice:S,position:S,session:S},

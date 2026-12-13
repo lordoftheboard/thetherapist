@@ -23,6 +23,25 @@ async function billedPatient(api, extra = {}){
   return {patient, session, draft: draft.data};
 }
 
+test('Gratisbehandlungen bleiben dokumentiert und sind von der Abrechnung ausgenommen', async () => {
+  const api = await demo();
+  const {patient, session, draft} = await billedPatient(api);
+  const mark = () => api.post('/api/records/findings', {...session, freeOfCharge: true});
+  assert.equal((await mark()).status, 409);
+  assert.equal((await api.delete('/api/records/invoices/' + draft.id)).status, 200);
+  const free = await mark();
+  assert.equal(free.status, 200, JSON.stringify(free.data));
+  const findings = (await api.get('/api/data')).data.findings;
+  assert.equal(findings.find(item => item.id === session.id).freeOfCharge, true);
+  const sessions = {patient: patient.id, sessionIds: [session.id]};
+  assert.equal((await api.post('/api/billing/quote', sessions)).status, 400);
+  assert.equal((await api.post('/api/records/invoices', {...sessions, date: draft.date, title: draft.title, status: 'Entwurf'})).status, 400);
+  const unbilled = () => api.get('/api/billing/unbilled');
+  assert.ok(!(await unbilled()).data.rows.some(item => item.id === patient.id));
+  assert.equal((await api.post('/api/records/findings', {...free.data, freeOfCharge: false})).status, 200);
+  assert.deepEqual((await unbilled()).data.rows.find(item => item.id === patient.id).sessionIds, [session.id]);
+});
+
 test('Revisionen verhindern das Überschreiben fremder Änderungen', async () => {
   const api = await demo();
   const created = (await api.post('/api/records/patients', {name: 'Original'})).data;

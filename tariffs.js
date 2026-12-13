@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {sessionDurations,isDocumentedSession} from './invoice-units.js';
+import {sessionDurations,isBillableSession} from './invoice-units.js';
 import {therapyTypes,defaultTherapyType,houseVisitType} from './tariff-types.js';
 import {rates} from './db/billing.js';
 
@@ -69,7 +69,7 @@ export function registerTariffs(app,get,today){
     }
     const sessions=sessionIds.map(id=>get(req.db,'findings',id));
     const date=today();
-    if(sessions.some(session=>!isDocumentedSession(session,patient,date)))return res.status(400).json({error:'Bitte nur dokumentierte Behandlungen dieses Patienten auswählen.'});
+    if(sessions.some(session=>!isBillableSession(session,patient,date)))return res.status(400).json({error:'Bitte nur dokumentierte Behandlungen dieses Patienten auswählen.'});
     try{res.json(priceSessions(req.db,sessions));}
     catch(cause){
       if(!(cause instanceof TariffError))throw cause;

@@ -1,4 +1,4 @@
-import {invoicedSessionIds,isDocumentedSession} from './invoice-units.js';
+import {invoicedSessionIds,isBillableSession} from './invoice-units.js';
 import {defaultTherapyType} from './tariff-types.js';
 import {sessionPricer,TariffError} from './tariffs.js';
 
@@ -29,7 +29,7 @@ export function registerBillingSchedule(app,{records,setting,set,today,timestamp
     const invoices=records(db,'invoices');
     const byPatient=new Map();
     for(const session of records(db,'findings')){
-      if(!isDocumentedSession(session,session.patient,date))continue;
+      if(!isBillableSession(session,session.patient,date))continue;
       if(session.date===date&&session.time&&timestamp(session.date,session.time)>now)continue;
       if(!byPatient.has(session.patient))byPatient.set(session.patient,[]);
       byPatient.get(session.patient).push(session);
