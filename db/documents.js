@@ -38,13 +38,14 @@ export const imports={
   // Vom Import angelegter Verlaufseintrag eines Patienten an einem Tag (für
   // Fotos), lieber ein Verlaufsblock als die Vorgeschichte.
   findingOn:(db,id,patient,date)=>db.prepare(`SELECT f.id FROM import_findings e JOIN findings f ON f.id=e.finding
-    WHERE e.import=? AND f.patient=? AND f.date=?
-    ORDER BY CASE e.role WHEN 'history' THEN 0 WHEN 'photos' THEN 1 ELSE 2 END,f.rowid LIMIT 1`).get(id,patient,date)?.id??null,
+    WHERE e.import=? AND f.patient=? AND f.date=? AND e.role IN ('history','preamble')
+    ORDER BY e.role,f.rowid LIMIT 1`).get(id,patient,date)?.id??null,
   markUndone:(db,id,at=Date.now())=>db.prepare('UPDATE imports SET undone=? WHERE id=?').run(at,id)
 };
 
 // Importierte Fotos unter den Sitzungsfotos (session_photos).
 export const importedPhotos={
+  deleteForImport:(db,id)=>db.prepare('DELETE FROM session_photos WHERE id IN (SELECT photo FROM imported_photos WHERE import=?)').run(id).changes,
   hashes:(db,patient)=>new Set(db.prepare('SELECT photo,sha256 FROM imported_photos WHERE patient=?').all(patient)
     .map(row=>openValue(db,'imported_photos','sha256',[row.photo],row.sha256))),
   add:(db,{photo,importId,patient,sha256})=>db.prepare('INSERT INTO imported_photos (photo,import,patient,sha256) VALUES (?,?,?,?)')

@@ -240,14 +240,15 @@ test('Import: Fotos zu den Sitzungsfotos, Verlauf aus Textdokumenten, rückgäng
   const data = (await api.get('/api/data')).data;
   const notes = data.findings.filter(item => item.patient === patient.id);
   assert.ok(notes.every(item => item.kind === 'note'));
-  assert.deepEqual(notes.map(item => item.date).sort(), ['2023-02-22', '2023-02-22', '2023-03-08', '2026-12-01', '2026-12-10']);
+  assert.deepEqual(notes.map(item => item.date).sort(), ['2023-02-22', '2023-02-22', '2023-03-08', '2026-12-01']);
   const march = notes.find(item => item.date === '2023-03-08');
   assert.equal(march.notes, 'Nackenbehandlung w. o.\nKräftigung');
-  const photos = data.sessionPhotos.filter(item => notes.some(note => note.id === item.entry));
+  const photos = data.sessionPhotos.filter(item => [stored.data.id, undated.data.id].includes(item.id));
   assert.equal(photos.length, 2);
   assert.ok(photos.every(item => item.mime === 'image/jpeg'));
   assert.equal(photos.find(item => item.id === stored.data.id).entry, march.id);
-  assert.equal(notes.find(item => item.date === '2026-12-10').title, 'Fotos (Import)');
+  const standalone = photos.find(item => item.id === undated.data.id);
+  assert.deepEqual([standalone.type, standalone.entry, standalone.date], ['patients', patient.id, '2026-12-10']);
   // Gespeichert ohne Metadaten (keine EXIF-Daten, also auch kein Standort).
   const image = await fetch(server.base + '/api/session-photos/' + stored.data.id, {headers: {Cookie: api.cookie()}});
   assert.equal((await sharp(Buffer.from(await image.arrayBuffer())).metadata()).exif, undefined);
@@ -266,6 +267,33 @@ test('Import: Fotos zu den Sitzungsfotos, Verlauf aus Textdokumenten, rückgäng
   const after = (await api.get('/api/data')).data;
   assert.ok(!after.findings.some(item => item.patient === patient.id));
   assert.ok(!after.sessionPhotos.some(item => photos.some(photo => photo.id === item.id)));
+});
+
+test('Reiner Fotoimport erzeugt auch mit Verlaufsextraktion keine Notiz und lässt sich getrennt rückgängig machen', async () => {
+  const api = await login();
+  const first = (await api.post('/api/imports')).data.id;
+  const patient = (await api.post('/api/imports/' + first + '/patients', {name:'Anna Foto'})).data.id;
+  const second = (await api.post('/api/imports')).data.id;
+  const photo = async (run, background) => {
+    const bytes = await sharp({create:{width:12,height:12,channels:3,background}}).png().toBuffer();
+    const path = '/api/imports/' + run + '/documents' + query({patient, name:'Bild.png', history:'1', modified:'2024-07-12'});
+    const result = await upload(api, path, bytes);
+    assert.equal(result.status, 201);
+    return result.data.id;
+  };
+  const one = await photo(first, '#fff');
+  const two = await photo(second, '#333');
+  const data = (await api.get('/api/data')).data;
+  assert.ok(!data.findings.some(item => item.patient === patient));
+  assert.equal(data.sessionPhotos.filter(item => item.entry === patient && item.date === '2024-07-12').length, 2);
+  assert.equal((await api.delete('/api/records/patients/' + patient)).status, 409);
+
+  const undo = await api.delete('/api/imports/' + first);
+  assert.deepEqual(undo.data, {documents:0, entries:0, photos:1, patients:0, kept:['Anna Foto']});
+  assert.equal((await api.get('/api/session-photos/' + one)).status, 404);
+  assert.equal((await api.get('/api/session-photos/' + two)).status, 200);
+  assert.equal((await api.delete('/api/session-photos/' + two)).status, 200);
+  assert.equal((await api.delete('/api/records/patients/' + patient)).status, 200);
 });
 
 test('Vorschau: Server wandelt um, was der Browser nicht kann', async () => {

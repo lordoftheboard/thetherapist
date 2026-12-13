@@ -506,5 +506,29 @@ export const tenantMigrations=[
         CREATE INDEX imported_photos_patient ON imported_photos(patient);
       `);
     }
+  },
+  {
+    version:10,
+    name:'Sitzungsfotos direkt in der Patientenakte',
+    up(db){
+      db.exec(`
+        ALTER TABLE session_photos ADD COLUMN date TEXT;
+
+        -- Nur automatisch erzeugte, unberührte Fotoeinträge umstellen.
+        -- Leerer verschlüsselter Text im Format v1 hat nur den 11-Byte-Kopf,
+        -- die 12-Byte-Nonce und den 16-Byte-Tag. Längere Notizen erhalten.
+        CREATE TEMP TABLE photo_placeholders AS
+          SELECT f.id,f.patient,f.date FROM findings f JOIN import_findings i ON i.finding=f.id
+          WHERE i.role='photos' AND f.kind='note' AND f.revision=1
+            AND (f.notes IS NULL OR f.notes='' OR
+                 (length(f.notes)=39 AND substr(f.notes,1,7)=X'00505258010100'))
+            AND NOT EXISTS (SELECT 1 FROM questionnaire_responses q WHERE q.finding=f.id);
+
+        UPDATE session_photos AS p SET type='patients',entry=f.patient,date=f.date
+          FROM photo_placeholders f WHERE p.type='findings' AND p.entry=f.id;
+        DELETE FROM findings WHERE id IN (SELECT id FROM photo_placeholders);
+        DROP TABLE photo_placeholders;
+      `);
+    }
   }
 ];

@@ -27,7 +27,7 @@ export const tenantColumns={
   invoice_documents:{id:S,presentation:X},
 
   photos:{patient:S,mime:S,bytes:X},
-  session_photos:{id:S,type:S,entry:S,mime:S,bytes:X},
+  session_photos:{id:S,type:S,entry:S,mime:S,bytes:X,date:S},
   anamnesis_scans:{photo:S,status:S,text:X},
   shipments:{appointment:S,status:S},
   settings:{key:S,value:G},

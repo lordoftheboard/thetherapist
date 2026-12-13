@@ -588,7 +588,7 @@ app.delete('/api/records/:type/:id',(req,res)=>{
     if(!entry){req.db.exec('ROLLBACK');return res.sendStatus(404);}
     if(type==='patients'&&recordStore.patientHasHistory(req.db,id)){
       req.db.exec('ROLLBACK');
-      return res.status(409).json({error:'Diese Patientenakte enthält Verlaufseinträge, Rechnungen oder Dokumente und kann nicht gelöscht werden.'});
+      return res.status(409).json({error:'Diese Patientenakte enthält Verlaufseinträge, Rechnungen, Fotos oder Dokumente und kann nicht gelöscht werden.'});
     }
     if(type==='invoices'&&!isDraftInvoice(entry)){
       req.db.exec('ROLLBACK');
@@ -649,7 +649,7 @@ app.post('/api/session-photos/:type/:entry',(req,res)=>{
   sessionPhotos.add(req.db,{id,type,entry,...photo});
   res.status(201).json({id,type,entry});
 });
-// Fotos an Verlaufseinträgen sind klinische Inhalte, Fotos an Terminen nicht.
+// Fotos in der Akte und im Verlauf erfordern klinische Berechtigung.
 const sessionPhotoAllowed=(req,photo)=>photo.type==='appointments'||can(req.user.role,'clinical');
 app.get('/api/session-photos/:id',(req,res)=>{
   const photo=sessionPhotos.get(req.db,req.params.id);

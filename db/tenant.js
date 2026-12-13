@@ -47,9 +47,10 @@ export const patientPhotos={
 };
 
 export const sessionPhotos={
-  list:db=>db.prepare('SELECT p.id,p.type,p.entry,p.mime,a.label FROM session_photos p LEFT JOIN questionnaire_attachments a ON a.photo=p.id ORDER BY p.rowid DESC').all(),
+  list:db=>db.prepare('SELECT p.id,p.type,p.entry,p.mime,p.date,a.label FROM session_photos p LEFT JOIN questionnaire_attachments a ON a.photo=p.id ORDER BY p.rowid DESC').all(),
   get:(db,id)=>openRow(db,'session_photos',db.prepare('SELECT p.type,p.mime,p.bytes,a.label FROM session_photos p LEFT JOIN questionnaire_attachments a ON a.photo=p.id WHERE p.id=?').get(id),[id]),
-  add:(db,{id,type,entry,mime,bytes})=>db.prepare('INSERT INTO session_photos VALUES (?,?,?,?,?)').run(id,type,entry,mime,sealValue(db,'session_photos','bytes',[id],bytes)),
+  add:(db,{id,type,entry,mime,bytes,date=null})=>db.prepare('INSERT INTO session_photos (id,type,entry,mime,bytes,date) VALUES (?,?,?,?,?,?)')
+    .run(id,type,entry,mime,sealValue(db,'session_photos','bytes',[id],bytes),date),
   delete:(db,id)=>db.prepare('DELETE FROM session_photos WHERE id=?').run(id).changes>0
 };
 

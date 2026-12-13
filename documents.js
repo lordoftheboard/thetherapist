@@ -91,11 +91,10 @@ export function registerDocuments(app,{records,get,today}){
   }
 
   // Verlaufsnotiz, die ein Import anlegt (nicht verrechenbar, keine Sitzung).
-  function addNote(db,importId,patient,{date,title,notes},role){ // role: history, preamble, photos
+  function addNote(db,importId,patient,{date,title,notes,preamble}){
     const finding={id:randomUUID(),patient,kind:'note',title,date,notes,created:Date.now()};
     records.save(db,'findings',finding);
-    imports.addFinding(db,importId,finding.id,role);
-    return finding.id;
+    imports.addFinding(db,importId,finding.id,preamble?'preamble':'history');
   }
 
   app.get('/api/patients/:id/documents',(req,res)=>{
@@ -178,16 +177,20 @@ export function registerDocuments(app,{records,get,today}){
       if(!upload)return;
       const importId=req.params.id, day=today();
 
-      // Fotos zu den Sitzungsfotos, an einen Verlaufseintrag des Aufnahmetags.
+      // Fotos ohne passenden Dokumenteintrag gehören direkt zur Patientenakte.
       if(isPhoto(upload.name)){
-        if(importedPhotos.hashes(req.db,patient).has(upload.sha256))return res.json({kind:'photo',skipped:true,reason:'Schon vorhanden'});
         const photo=await galleryPhoto(upload.name,upload.bytes).catch(()=>null);
         if(photo){
+          // Während der Bildumwandlung kann der Lauf zurückgenommen worden sein.
+          if(!openImport(req,res))return;
+          if(!records.exists(req.db,'patients',patient))return res.status(404).json({error:'Patient nicht gefunden.'});
+          if(importedPhotos.hashes(req.db,patient).has(upload.sha256))return res.json({kind:'photo',skipped:true,reason:'Schon vorhanden'});
           const date=photoDate(upload.bytes,day)||(upload.modified&&upload.modified<=day?upload.modified:day);
           const id=randomUUID();
           savepoint(req.db,()=>{
-            const entry=imports.findingOn(req.db,importId,patient,date)??addNote(req.db,importId,patient,{date,title:'Fotos (Import)',notes:''},'photos');
-            sessionPhotos.add(req.db,{id,type:'findings',entry,...photo});
+            const finding=imports.findingOn(req.db,importId,patient,date);
+            const owner=finding?{type:'findings',entry:finding}:{type:'patients',entry:patient,date};
+            sessionPhotos.add(req.db,{id,...owner,...photo});
             importedPhotos.add(req.db,{photo:id,importId,patient,sha256:upload.sha256});
           });
           return res.status(201).json({kind:'photo',id,date});
@@ -202,7 +205,7 @@ export function registerDocuments(app,{records,get,today}){
       let document=null;
       savepoint(req.db,()=>{
         document=addDocument(req.db,patient,importId,upload);
-        if(document)for(const entry of entries)addNote(req.db,importId,patient,entry,entry.preamble?'preamble':'history');
+        if(document)for(const entry of entries)addNote(req.db,importId,patient,entry);
       });
       if(!document)return res.json({kind:'document',skipped:true,reason:'Schon vorhanden'});
       res.status(201).json({kind:'document',...document,entries:entries.length,
@@ -217,8 +220,7 @@ export function registerDocuments(app,{records,get,today}){
     if(!openImport(req,res))return;
     const result={documents:0,entries:0,photos:0,patients:0,kept:[]};
     savepoint(req.db,()=>{
-      result.photos=req.db.prepare('SELECT COUNT(*) AS n FROM imported_photos WHERE import=?').get(req.params.id).n;
-      // Verlaufseinträge des Imports, mitsamt ihren Fotos.
+      result.photos=importedPhotos.deleteForImport(req.db,req.params.id);
       for(const finding of imports.findings(req.db,req.params.id)){
         if(req.db.prepare("SELECT role FROM import_findings WHERE finding=?").get(finding).role!=='photos')result.entries++;
         records.remove(req.db,'findings',finding);
@@ -226,9 +228,8 @@ export function registerDocuments(app,{records,get,today}){
       result.documents=imports.deleteDocuments(req.db,req.params.id);
       forgetPreview();
       for(const patient of imports.createdPatients(req.db,req.params.id)){
-        const other=req.db.prepare(`SELECT 1 FROM findings WHERE patient=? UNION ALL SELECT 1 FROM invoices WHERE patient=?
-          UNION ALL SELECT 1 FROM appointments WHERE patient=? UNION ALL SELECT 1 FROM patient_documents WHERE patient=?
-          UNION ALL SELECT 1 FROM questionnaire_responses WHERE patient=? LIMIT 1`).get(patient,patient,patient,patient,patient);
+        const other=records.patientHasHistory(req.db,patient)||req.db.prepare(`SELECT 1 FROM appointments WHERE patient=?
+          UNION ALL SELECT 1 FROM questionnaire_responses WHERE patient=? LIMIT 1`).get(patient,patient);
         if(other){result.kept.push(get(req.db,'patients',patient)?.name||patient);continue;}
         records.remove(req.db,'patients',patient);
         result.patients++;

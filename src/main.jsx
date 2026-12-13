@@ -31,7 +31,8 @@ const nav=[['home','Übersicht',LayoutDashboard],['calendar','Kalender',Calendar
 const pagePermissions={calendar:'patients',patients:'patients',reminders:'patients',findings:'clinical',invoices:'billing',receipts:'billing',mail:'billing',questionnaire:'settings',tariffs:'settings',settings:'settings',users:'users'};
 const allowedPage=(account,id)=>!pagePermissions[id]||Boolean(account?.permissions?.includes(pagePermissions[id]));
 const patientUrl=id=>'#patients/'+id;
-const canDeletePatient=(data,id)=>![...data.findings,...data.invoices].some(item=>item.patient===id);
+const canDeletePatient=(data,id)=>![...data.findings,...data.invoices].some(item=>item.patient===id)
+  &&!data.sessionPhotos?.some(photo=>photo.type==='patients'&&photo.entry===id);
 const currentRoute=()=>location.hash.slice(1);
 const titles={patients:'Patient',appointments:'Termin',findings:'Befund',invoices:'Rechnung'};
 const colors=['purple','mint','orange','blue','pink'];
@@ -604,6 +605,23 @@ const documentationKinds={
   // Aus dem Import von Patientenordnern: nicht verrechenbar, keine Sitzung.
   note:{label:'Verlaufsnotiz',icon:NotebookText,color:'pink'}
 };
+function galleryGroups(patientId,entries,photos){
+  const groups=new Map(entries.map(item=>[item.type+':'+item.id,{item,photos:[]}]));
+  for(const photo of photos){
+    if(photo.type==='patients'){
+      if(photo.entry!==patientId)continue;
+      const key='patients:'+photo.date;
+      if(!groups.has(key)){
+        const item={type:'patients',id:photo.date,date:photo.date,title:'Importierte Fotos'};
+        groups.set(key,{item,photos:[]});
+      }
+      groups.get(key).photos.push(photo);
+    }else{
+      groups.get(photo.type+':'+photo.entry)?.photos.push(photo);
+    }
+  }
+  return [...groups.values()].filter(group=>group.photos.length).sort((a,b)=>order(b.item,a.item));
+}
 function PatientPage({clinical,patient,protocolAppointment,data,refresh,edit,bookAppointment,openInvoice,upload,uploadPhoto,removePhoto,saveEntry,removePatient,removeEntry,removeSessionPhoto,working,photoVersion}){
   const [newKind,setNewKind]=useState(protocolAppointment?'session':null);
   const newEntry=useRef(null);
@@ -632,9 +650,7 @@ function PatientPage({clinical,patient,protocolAppointment,data,refresh,edit,boo
   const findings=documentation.filter(item=>item.kind!=='session'&&item.kind!=='note');
 
   const sidebarAppointments=[...upcoming,...past];
-  const photoGroups=[...documentation,...sidebarAppointments].sort((a,b)=>order(b,a)).map(item=>({
-    item,photos:(data.sessionPhotos||[]).filter(photo=>photo.type===item.type&&photo.entry===item.id)
-  })).filter(group=>group.photos.length);
+  const photoGroups=galleryGroups(patient.id,[...documentation,...sidebarAppointments],data.sessionPhotos||[]);
   const detail=sidebarAppointments.find(item=>therapyEntryId(item)===selectedEntry);
   function openEntry(item){
     const id=therapyEntryId(item);

@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {seal,context} from '../crypto/envelope.js';
 import {join} from 'node:path';
 import {migrate, schemaVersion, SchemaTooNewError} from '../db/migrate.js';
 import {tenantPool, records} from '../db/tenant.js';
@@ -155,6 +156,39 @@ test('Migration 2 bricht bei verwaisten Datensätzen ohne Änderungen ab', () =>
     assert.ok(tables(check).includes('records'));
     assert.ok(!tables(check).includes('patients'));
   } finally { cleanup(dir); }
+});
+
+test('Migration 10 übernimmt Fotos aus automatischen Platzhaltern und erhält bearbeitete Notizen', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('PRAGMA foreign_keys=ON');
+    migrate(db, tenantMigrations.slice(0, 9));
+    db.exec(`
+      INSERT INTO patients(id) VALUES ('p1');
+      INSERT INTO imports(id,created) VALUES ('i1',1);
+      INSERT INTO findings(id,patient,kind,date,revision,notes) VALUES
+        ('f1','p1','note','2023-05-01',1,''),
+        ('f2','p1','note','2023-05-02',2,'eigene Notiz'),
+        ('f3','p1','note','2023-05-03',1,'Dokument');
+      INSERT INTO import_findings VALUES ('f1','i1','photos'), ('f2','i1','photos'), ('f3','i1','history');
+      INSERT INTO session_photos VALUES
+        ('photo1','findings','f1','image/jpeg',X'1234'),
+        ('photo2','findings','f2','image/jpeg',X'2345');
+      INSERT INTO imported_photos VALUES ('photo1','i1','p1','hash1'), ('photo2','i1','p1','hash2');
+    `);
+    for (const [id, notes] of [['f4',''], ['f5','Zusatz']]) {
+      const encrypted = seal(Buffer.alloc(32), 1, notes, context('test','findings','notes',[id]));
+      db.prepare("INSERT INTO findings(id,patient,kind,date,notes) VALUES (?,'p1','note','2023-05-04',?)").run(id, encrypted);
+      db.prepare("INSERT INTO import_findings VALUES (?,'i1','photos')").run(id);
+    }
+    migrate(db, tenantMigrations);
+    assert.deepEqual(db.prepare('SELECT id FROM findings ORDER BY id').all().map(row => row.id), ['f2','f3','f5']);
+    assert.deepEqual({...db.prepare("SELECT type, entry, date, hex(bytes) AS bytes FROM session_photos WHERE id='photo1'").get()},
+      {type:'patients',entry:'p1',date:'2023-05-01',bytes:'1234'});
+    assert.equal(db.prepare("SELECT entry FROM session_photos WHERE id='photo2'").get().entry, 'f2');
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM imported_photos').get().n, 2);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally { db.close(); }
 });
 
 test('Speichern erhöht die Revision und erkennt veraltete Stände', () => {

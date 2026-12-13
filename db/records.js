@@ -109,9 +109,12 @@ export const records={
       return data;
     });
   },
-  // Verlaufseinträge oder Rechnungen verhindern das Löschen einer Akte.
+  // Auch separat importierte Fotos schützen eine Akte vor dem Löschen.
   patientHasHistory(db,patient){
-    return Boolean(db.prepare('SELECT 1 FROM findings WHERE patient=? UNION ALL SELECT 1 FROM invoices WHERE patient=? UNION ALL SELECT 1 FROM patient_documents WHERE patient=? LIMIT 1').get(patient,patient,patient));
+    return Boolean(db.prepare(`SELECT 1 FROM findings WHERE patient=?
+      UNION ALL SELECT 1 FROM invoices WHERE patient=?
+      UNION ALL SELECT 1 FROM patient_documents WHERE patient=?
+      UNION ALL SELECT 1 FROM session_photos WHERE type='patients' AND entry=? LIMIT 1`).get(patient,patient,patient,patient));
   },
   // Löscht einen Datensatz samt abhängiger Daten. Abhängige Tabellen mit
   // Fremdschlüssel werden von SQLite mitgelöscht (ON DELETE CASCADE).
@@ -127,7 +130,7 @@ export const records={
           db.prepare('DELETE FROM anamnesis_templates WHERE patient=?').run(id);
         }
       }
-      if(type==='appointments'||type==='findings')db.prepare('DELETE FROM session_photos WHERE type=? AND entry=?').run(type,id);
+      if(['appointments','findings','patients'].includes(type))db.prepare('DELETE FROM session_photos WHERE type=? AND entry=?').run(type,id);
       if(type==='invoices')db.prepare('DELETE FROM bank_prepayments WHERE invoice=?').run(id);
       db.prepare(`DELETE FROM ${entity.table} WHERE id=?`).run(id);
     });
