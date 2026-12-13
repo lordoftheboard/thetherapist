@@ -45,8 +45,8 @@ export function registerInvoiceLifecycle(app,{get,save,records,setting,today}){
         const ids=current.sessionIds||[];
         const assigned=invoicedSessionIds(invoices,current.patient,current.id);
         const sessions=ids.map(session=>get(db,'findings',session));
-        if(sessions.some(session=>!isDocumentedSession(session,current.patient,date)))throw new InvoiceActionError('Mindestens eine ausgewählte Sitzung ist nicht mehr verfügbar.');
-        if(ids.some(session=>assigned.has(session)))throw new InvoiceActionError('Mindestens eine Sitzung wurde bereits verrechnet.');
+        if(sessions.some(session=>!isDocumentedSession(session,current.patient,date)))throw new InvoiceActionError('Mindestens eine ausgewählte Behandlung ist nicht mehr verfügbar.');
+        if(ids.some(session=>assigned.has(session)))throw new InvoiceActionError('Mindestens eine Behandlung wurde bereits verrechnet.');
         const priced=ids.length?priceSessions(db,sessions):null;
         const amount=priced?priced.totalCents/100:current.amount;
         if(!Number.isFinite(amount)||amount<=0||amount>1000000)throw new InvoiceActionError('Der Rechnungsbetrag ist ungültig.',422);
@@ -62,7 +62,7 @@ export function registerInvoiceLifecycle(app,{get,save,records,setting,today}){
             const original=get(db,'invoices',current.creditFor);
             const billed=invoicedSessionIds(invoices,current.patient);
             if(original?.sessionIds?.some(session=>billed.has(session))){
-              throw new InvoiceActionError('Die Gutschrift kann erst storniert werden, wenn die erneute Verrechnung dieser Sitzungen aufgehoben wurde.');
+              throw new InvoiceActionError('Die Gutschrift kann erst storniert werden, wenn die erneute Verrechnung dieser Behandlungen aufgehoben wurde.');
             }
           }
           result={...current,status:'Storniert',cancelledOn:date};

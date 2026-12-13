@@ -9,7 +9,7 @@ export const roles={
 
 export const permissionLabels={
   patients:'Patientenstammdaten, Termine und Patientenfotos',
-  clinical:'Verlauf, Befunde, Anamnese, Fragebögen, Scans und Sitzungsfotos',
+  clinical:'Verlauf, Befunde, Anamnese, Fragebögen, Scans und Behandlungsfotos',
   billing:'Rechnungen, Zahlungseingänge und Mail-Ausgang',
   settings:'Praxiseinstellungen, Tarife, Praxiskonten und Fragebogenvorlage',
   users:'Benutzerverwaltung und Zugriffsprotokoll'

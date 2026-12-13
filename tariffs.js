@@ -18,7 +18,7 @@ export function sessionPricer(db){
   const lookup=(therapy,duration,date)=>available.find(rate=>rate.therapy===therapy&&rate.duration===duration&&rate.starts<=date);
   return session=>{
     const therapy=session.therapy||defaultTherapyType;
-    if(!sessionDurations.includes(session.duration))throw new TariffError('Für die Sitzung vom '+session.date+' fehlt die Sitzungsdauer.');
+    if(!sessionDurations.includes(session.duration))throw new TariffError('Für die Behandlung vom '+session.date+' fehlt die Behandlungsdauer.');
     const base=lookup(therapy,session.duration,session.date);
     if(!base)throw new TariffError('Kein gültiger Tarif für '+therapyTypes[therapy]+' · '+session.duration+' min am '+session.date+'.');
     const house=session.houseVisit?lookup(houseVisitType,0,session.date):null;
@@ -28,7 +28,7 @@ export function sessionPricer(db){
 }
 
 export function priceSessions(db,sessions){
-  if(sessions.some(session=>!session))throw new TariffError('Mindestens eine ausgewählte Sitzung ist nicht mehr verfügbar.');
+  if(sessions.some(session=>!session))throw new TariffError('Mindestens eine ausgewählte Behandlung ist nicht mehr verfügbar.');
   const price=sessionPricer(db);
   const positions=[...sessions].sort((a,b)=>(a.date+(a.time||'')).localeCompare(b.date+(b.time||''))||a.id.localeCompare(b.id)).map(price);
   return {positions,totalCents:totalForPositions(positions)};
@@ -58,7 +58,7 @@ export function registerTariffs(app,get,today){
   app.post('/api/billing/quote',(req,res)=>{
     const {invoice,patient,sessionIds}=req.body||{};
     if(typeof patient!=='string'||!Array.isArray(sessionIds)||!sessionIds.length||sessionIds.some(id=>typeof id!=='string')||new Set(sessionIds).size!==sessionIds.length){
-      return res.status(400).json({error:'Bitte gültige Sitzungen auswählen.'});
+      return res.status(400).json({error:'Bitte gültige Behandlungen auswählen.'});
     }
     const old=invoice&&get(req.db,'invoices',invoice);
     const retained=retainedPositions(old,patient,sessionIds);
@@ -69,7 +69,7 @@ export function registerTariffs(app,get,today){
     }
     const sessions=sessionIds.map(id=>get(req.db,'findings',id));
     const date=today();
-    if(sessions.some(session=>!isDocumentedSession(session,patient,date)))return res.status(400).json({error:'Bitte nur dokumentierte Sitzungen dieses Patienten auswählen.'});
+    if(sessions.some(session=>!isDocumentedSession(session,patient,date)))return res.status(400).json({error:'Bitte nur dokumentierte Behandlungen dieses Patienten auswählen.'});
     try{res.json(priceSessions(req.db,sessions));}
     catch(cause){
       if(!(cause instanceof TariffError))throw cause;

@@ -39,8 +39,8 @@ export function BillingScheduleSettings({api}){
       </select></label>
       {form.mode==='amount'&&<label>Mindestbetrag in Euro<input type="number" min="0.01" max="1000000" step="0.01" required disabled={saving} value={form.amount}
         onChange={event=>change('amount',event.target.value)}/></label>}
-      {form.mode==='monthly'&&<p>Die Liste zeigt Patienten mit unverrechneten Sitzungen aus abgeschlossenen Kalendermonaten.</p>}
-      {['five','ten'].includes(form.mode)&&<p>Für die Anzeige zählt der nächste geplante Termin mit. Die Rechnungsauswahl enthält die bereits erfolgten Sitzungen.</p>}
+      {form.mode==='monthly'&&<p>Die Liste zeigt Patienten mit unverrechneten Behandlungen aus abgeschlossenen Kalendermonaten.</p>}
+      {['five','ten'].includes(form.mode)&&<p>Für die Anzeige zählt der nächste geplante Termin mit. Die Rechnungsauswahl enthält die bereits erfolgten Behandlungen.</p>}
       <div className="sectionActions"><button className="primary" disabled={saving}>Abrechnungsrhythmus speichern</button></div>
     </form>}
     {error&&<p className="error" role="alert">{error}</p>}

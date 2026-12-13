@@ -15,7 +15,7 @@ export function TariffSettings({api,today}){
   useEffect(()=>{api('billing/rates').then(setRates).catch(cause=>setError(cause.message));},[api]);
   const change=(key,value)=>setForm(previous=>({...previous,[key]:value}));
   return <>
-    <div className="pageHead"><div><h1>Tarifverwaltung</h1><p>Für die Rechnung gilt der Tarif am Tag der Sitzung.</p></div></div>
+    <div className="pageHead"><div><h1>Tarifverwaltung</h1><p>Für die Rechnung gilt der Tarif am Tag der Behandlung.</p></div></div>
     <section className="panel tariffPanel">
       <h2>{form.id?'Tarif bearbeiten':'Neuer Tarif'}</h2>
       <form className="recordForm" onSubmit={async event=>{

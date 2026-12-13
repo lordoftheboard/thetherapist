@@ -73,8 +73,8 @@ function seed(db) {
     [3,0,'10:00','Verlaufsgespräch',45],[3,7,'13:00','Einzeltherapie',50],
   ];
   appointments.forEach(([offset,i,time,title,duration],j)=>save(db,'appointments',{id:'a'+j,patient:'p'+i,date:dateAt(offset),time,title,duration,sms:false}));
-  [[0,120],[1,95],[2,180]].forEach(([i,amount])=>save(db,'invoices',{id:'i'+i,patient:'p'+i,title:'Therapiesitzung',amount,status:'Offen',date:dateAt(-i),number:'RE-00'+(i+1)}));
-  save(db,'findings',{id:'f0',patient:'p0',title:'Erstbefund',date:dateAt(-4),notes:'Ziele für die nächsten Sitzungen besprochen.'});
+  [[0,120],[1,95],[2,180]].forEach(([i,amount])=>save(db,'invoices',{id:'i'+i,patient:'p'+i,title:'Behandlung',amount,status:'Offen',date:dateAt(-i),number:'RE-00'+(i+1)}));
+  save(db,'findings',{id:'f0',patient:'p0',title:'Erstbefund',date:dateAt(-4),notes:'Ziele für die nächsten Behandlungen besprochen.'});
 }
 function updateDemoTimeline(db){
   if(setting(db,'anna-timeline-v2')) return;
@@ -440,7 +440,7 @@ app.get('/api/data',(req,res)=>{
   data.anamnesisScans=anamnesisScans.list(req.db);
   if(!can(req.user.role,'clinical')){
     // Ohne klinische Berechtigung nur die für die Abrechnung nötigen Angaben
-    // zu Sitzungen, keine Inhalte aus Verlauf, Anamnese und Befunden.
+    // zu Behandlungen, keine Inhalte aus Verlauf, Anamnese und Befunden.
     data.findings=data.findings.filter(item=>item.kind==='session').map(({id,patient,kind,date,time,duration,therapy,houseVisit,planned,revision})=>
       ({id,patient,kind,date,time,duration,therapy,houseVisit,planned,revision}));
     data.sessionPhotos=data.sessionPhotos.filter(photo=>photo.type==='appointments');
@@ -480,14 +480,14 @@ app.post('/api/records/:type',(req,res)=>{
       }
       if(time)record.time=time;
       if(old?.planned){
-        if(req.body.complete===true&&record.date>berlin())return res.status(422).json({error:'Eine zukünftige Sitzung kann noch nicht dokumentiert werden.'});
+        if(req.body.complete===true&&record.date>berlin())return res.status(422).json({error:'Eine zukünftige Behandlung kann noch nicht dokumentiert werden.'});
         if(req.body.complete!==true)record.planned=true;
       }
       if(old?.title)record.title=old.title;
       else delete record.title;
       const input=req.body.duration??old?.duration??(old?undefined:defaultSessionDuration);
       const duration=input===undefined?undefined:Number(input);
-      if(duration!==undefined&&!sessionDurations.includes(duration))return res.status(400).json({error:'Bitte eine Sitzungsdauer von 15, 30, 45, 50 oder 60 Minuten wählen.'});
+      if(duration!==undefined&&!sessionDurations.includes(duration))return res.status(400).json({error:'Bitte eine Behandlungsdauer von 15, 30, 45, 50 oder 60 Minuten wählen.'});
       if(duration!==undefined)record.duration=duration;
       const therapy=req.body.therapy??old?.therapy??defaultTherapyType;
       if(!Object.hasOwn(therapyTypes,therapy))return res.status(400).json({error:'Bitte eine gültige Therapieart auswählen.'});
@@ -517,7 +517,7 @@ app.post('/api/records/:type',(req,res)=>{
     if(!Object.hasOwn(positionModes,mode)||record.status!=='Entwurf')return res.status(400).json({error:'Bitte als Entwurf speichern und anschließend ausstellen.'});
     record.positionMode=mode;
     const sessionIds=req.body.sessionIds??old?.sessionIds??[];
-    if(!Array.isArray(sessionIds)||sessionIds.some(id=>typeof id!=='string')||new Set(sessionIds).size!==sessionIds.length) return res.status(400).json({error:'Ungültige Sitzungsauswahl.'});
+    if(!Array.isArray(sessionIds)||sessionIds.some(id=>typeof id!=='string')||new Set(sessionIds).size!==sessionIds.length) return res.status(400).json({error:'Ungültige Behandlungsauswahl.'});
     record.sessionIds=sessionIds;
     req.db.exec('BEGIN IMMEDIATE');
     try{
@@ -531,19 +531,19 @@ app.post('/api/records/:type',(req,res)=>{
       const sessions=sessionIds.map(id=>get(req.db,'findings',id));
       if(sessions.some(session=>!isDocumentedSession(session,record.patient,currentDate))){
         req.db.exec('ROLLBACK');
-        return res.status(400).json({error:'Bitte nur dokumentierte Sitzungen dieses Patienten auswählen.'});
+        return res.status(400).json({error:'Bitte nur dokumentierte Behandlungen dieses Patienten auswählen.'});
       }
       const billed=invoicedSessionIds(records(req.db,'invoices'),record.patient);
       if(sessionIds.some(id=>billed.has(id))){
         req.db.exec('ROLLBACK');
-        return res.status(409).json({error:'Mindestens eine Sitzung wurde bereits verrechnet.'});
+        return res.status(409).json({error:'Mindestens eine Behandlung wurde bereits verrechnet.'});
       }
       if(sessionIds.length){
         const priced=priceSessions(req.db,sessions);
         record.positions=priced.positions;
         record.amount=priced.totalCents/100;
       }else if(!old||old.sessionIds?.length){
-        throw new TariffError('Bitte mindestens eine Sitzung auswählen.');
+        throw new TariffError('Bitte mindestens eine Behandlung auswählen.');
       }
       if(!Number.isFinite(record.amount)||record.amount<=0||record.amount>1000000)throw new TariffError('Der Rechnungsbetrag ist ungültig.');
       record.amount=Math.round(record.amount*100)/100;
@@ -601,7 +601,7 @@ app.delete('/api/records/:type/:id',(req,res)=>{
         const inDraft=draftSessionIds(invoices,entry.patient).has(id);
         if(billed||inDraft){
           req.db.exec('ROLLBACK');
-          return res.status(409).json({error:billed?'Diese Sitzung ist bereits verrechnet.':'Entferne die Sitzung zuerst aus dem Rechnungsentwurf.'});
+          return res.status(409).json({error:billed?'Diese Behandlung ist bereits verrechnet.':'Entferne die Behandlung zuerst aus dem Rechnungsentwurf.'});
         }
       }
     }

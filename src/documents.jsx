@@ -176,7 +176,7 @@ export function PatientImport({api,patients,onImported}){
 
   return <section className="panel patientImport" aria-label="Patientenordner importieren">
     <div className="panelHead"><div className="bankHeading"><span className="metricIcon purple"><FolderInput size={21}/></span><div><h2>Patientenordner importieren</h2>
-      <p>Wähle einen Ordner mit einem Unterordner je Patient, zum Beispiel „Anna Huber“. Fotos kommen zu den Sitzungsfotos, alle anderen Dateien unverändert zu den Dokumenten der Akte; fehlende Patienten werden angelegt. Ordner aus iCloud Drive oder Google Drive vorher vollständig auf den Rechner laden.</p></div></div>
+      <p>Wähle einen Ordner mit einem Unterordner je Patient, zum Beispiel „Anna Huber“. Fotos kommen zu den Behandlungsfotos, alle anderen Dateien unverändert zu den Dokumenten der Akte; fehlende Patienten werden angelegt. Ordner aus iCloud Drive oder Google Drive vorher vollständig auf den Rechner laden.</p></div></div>
     </div>
     {error&&<p className="error bankMessage" role="alert">{error}</p>}
     {!selection&&!progress&&<label className="primary upload folderPicker"><FolderInput size={16}/> Ordner wählen
@@ -211,7 +211,7 @@ export function PatientImport({api,patients,onImported}){
         <p className="hint">{extract
           ?(textCount?count(textCount,'Textdokument wird','Textdokumente werden')+' gelesen. Ein Block beginnt mit einer Zeile, die mit einem Datum anfängt (z. B. „22.02.2023“); Text davor wird als Vorgeschichte übernommen, ohne Datum wird alles ein Eintrag. Die Einträge erscheinen im Verlauf als „Verlaufsnotiz“ und werden nicht verrechnet. Google Docs vorher als Word-Datei herunterladen.':'In den gewählten Ordnern gibt es keine Textdokumente.')
           :'Die Dokumente werden nur abgelegt, nicht gelesen.'}
-          {photoCount>0&&' '+count(photoCount,'Foto kommt','Fotos kommen')+' zu den Sitzungsfotos, sortiert nach Aufnahmetag.'}</p>
+          {photoCount>0&&' '+count(photoCount,'Foto kommt','Fotos kommen')+' zu den Behandlungsfotos, sortiert nach Aufnahmetag.'}</p>
       </div>
       {unresolved.length>0&&<p className="error">Bitte für {unresolved.map(group=>group.folder).join(', ')} eine Zuordnung oder einen Namen wählen.</p>}
       <div className="dialogActions">
