@@ -19,8 +19,10 @@ export const mail={
     if(inserted)db.prepare('INSERT INTO mail_delivery VALUES (?,?,?,?)').run(id,sender,mode,state);
     return inserted;
   },
+  setDownloadUrl:(db,id,url)=>db.prepare('UPDATE sent_mail SET download_url=? WHERE id=?')
+    .run(sealValue(db,'sent_mail','download_url',[id],url),id),
   setState:(db,id,state)=>db.prepare('UPDATE mail_delivery SET state=? WHERE id=?').run(state,id),
   delivered:db=>db.prepare('SELECT '+metadata+' '+outbox+' WHERE '+delivered+' ORDER BY m.sentAt DESC,m.rowid DESC').all().map(opened(db)),
-  deliveredMessage:(db,id)=>opened(db)(db.prepare('SELECT '+metadata+',m.body '+outbox+' WHERE m.id=? AND '+delivered).get(id)),
+  deliveredMessage:(db,id)=>opened(db)(db.prepare('SELECT '+metadata+',m.body,m.download_url AS download_url '+outbox+' WHERE m.id=? AND '+delivered).get(id)),
   deliveredPdf:(db,id)=>openRow(db,'sent_mail',db.prepare('SELECT m.filename,m.pdf,m.sent_pdf,m.protected '+outbox+' WHERE m.id=? AND '+delivered).get(id),[id])
 };

@@ -544,5 +544,12 @@ export const tenantMigrations=[
     up(db){
       db.exec('ALTER TABLE sent_mail ADD COLUMN sent_pdf BLOB');
     }
+  },
+  {
+    version:13,
+    name:'Rechnungslinks im Mail-Ausgang',
+    up(db){
+      db.exec('ALTER TABLE sent_mail ADD COLUMN download_url TEXT');
+    }
   }
 ];

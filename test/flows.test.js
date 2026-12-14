@@ -336,8 +336,10 @@ test('SaaS: Rechnung per Download-Link', async () => {
     assert.equal(url.origin + url.pathname, 'https://app.example/rechnung');
     const token = url.hash.slice(1);
     assert.match(token, /^[A-Za-z0-9_-]{43}$/);
-    // Der Token landet nicht im Archiv.
-    assert.ok(!(await api.get('/api/mail/sent/' + link.id)).data.body.includes(token));
+    const archived = (await api.get('/api/mail/sent/' + link.id)).data;
+    assert.equal(archived.body, link.body);
+    assert.equal(archived.downloadUrl, linked.data.downloadUrl);
+    assert.ok(!(await api.get('/api/mail/sent')).data.some(message => message.downloadUrl));
 
     const anonymous = client(saas.base);
     const code = {'X-Download-Code': token};

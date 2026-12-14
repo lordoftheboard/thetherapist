@@ -1,6 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {Copy,Download,KeyRound,Link2,Lock,Mail,Paperclip,Printer} from 'lucide-react';
-import {sameEmail} from '../mail-policy.js';
+import {invoiceDownloadIntro,sameEmail} from '../mail-policy.js';
 import {invoiceTitle} from '../invoice-units.js';
 import {InvoicePreview} from './invoice-preview.jsx';
 
@@ -234,7 +234,10 @@ export function SentMail({api,Dialog}){
         <div><dt>Versendet am</dt><dd>{sentTime.format(new Date(selected.sentAt))}</dd></div>
         <div><dt>Zustellung</dt><dd>{deliveryLabel(selected)}</dd></div>
       </dl>
-      {detailError?<p role="alert" className="error">{detailError}</p>:detail?<p className="mailBody">{detail.body}</p>:<p role="status">Nachricht wird geladen …</p>}
+      {detailError?<p role="alert" className="error">{detailError}</p>:detail?<p className="mailBody">{detail.body}{detail.downloadUrl&&<>
+        {'\n\n'+invoiceDownloadIntro+' '}<a href={detail.downloadUrl} target="_blank" rel="noopener noreferrer">{detail.downloadUrl}</a>
+      </>}</p>:<p role="status">Nachricht wird geladen …</p>}
+      {selected.delivery==='link'&&detail&&!detail.downloadUrl&&<p className="hint">Der Link dieser älteren Nachricht wurde nicht archiviert.</p>}
       <div className="dialogActions">
         <button type="button" className="outline" onClick={()=>setAttachment(true)}><Paperclip size={15}/> Archivierte Rechnung anzeigen</button>
         {selected.downloadAvailable?<a className="outline" href={archivedPdfUrl+'?download=1'} download={selected.filename}><Download size={15}/> Versand-PDF herunterladen</a>

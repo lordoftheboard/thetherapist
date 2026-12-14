@@ -182,7 +182,7 @@ Bis auf den Inbox-Schlüssel sind alle Schlüssel **symmetrisch**: Derselbe Schl
 | Indexschlüssel | symmetrisch, 256 Bit | zufällig | verpackt in `practice_keys` | Fingerabdrücke von Bankbuchungen (HMAC-SHA-256, kein Verschlüsseln) |
 | Inbox-Schlüsselpaar | **asymmetrisch**, X25519 | zufällig | öffentlicher Teil offen, privater Teil verpackt in `practice_keys` | Fragebogenantworten, die bei gesperrter Praxis eingehen |
 | Serverschlüssel | symmetrisch, 256 Bit | beim ersten Start (`local`, `lan`) oder vom Betreiber (`saas`) | Datei außerhalb von `DATA_DIR` | per HKDF den Schlüssel für die TOTP-Geheimnisse in der Registry |
-| Download-Schlüssel | symmetrisch, 256 Bit | je Link per HKDF aus Token, Praxis und Link-ID | nirgends; das Token steht nur im Link, gespeichert ist sein SHA-256 | die Rechnung in `downloads` (nur `saas`) |
+| Download-Schlüssel | symmetrisch, 256 Bit | je Link per HKDF aus Token, Praxis und Link-ID | der Token steht im Link im Mail-Ausgang, öffentlich wird er über seinen SHA-256 aufgelöst | die Rechnung in `downloads` (nur `saas`) |
 | PDF-Kennwort | Kennwort, 80 Bit | zufällig je Patientenakte | `patient_secrets`, mit dem Datenschlüssel verschlüsselt | Rechnungs-PDF (AES-256, Revision 6) |
 | API-Schlüssel des Zahlungsanbieters | Zugangsdaten | beim Anbieter erzeugt, in den Einstellungen eingegeben | `secrets`, mit dem Datenschlüssel verschlüsselt | Zugriff auf das Konto bei Stripe, Viva oder SumUp (Abschnitt 7) |
 
@@ -256,8 +256,8 @@ Ein ungeschützter Anhang ist in keinem Profil möglich; der Server schützt jed
 **Download-Link.**
 
 - Der Link `/rechnung#<token>` enthält ein zufälliges Token mit 256 Bit **im Fragment**. Das Fragment taucht weder in Server-Logs noch im Referer auf. Die Seite schickt es nur als Header `X-Download-Code`.
-- Gespeichert wird nur `SHA-256(token)`: in der Registry (`download_tokens`, um die Praxis zu finden) und in der Praxisdatenbank (`downloads`).
-- Die Datei in `downloads.pdf` ist mit einem Schlüssel verschlüsselt, der per HKDF aus dem Token, der Praxis und der Link-ID abgeleitet wird. Sie liegt im üblichen Feldformat mit Schlüssel-ID 0. So lässt sich der Link **auch bei gesperrter Praxis** abrufen, und wer nur die Datenbank hat, kann die Datei nicht lesen, egal ob die Praxisverschlüsselung eingeschaltet ist.
+- Für den öffentlichen Abruf dient `SHA-256(token)` als Kennung: in der Registry (`download_tokens`, um die Praxis zu finden) und in der Praxisdatenbank (`downloads`).
+- Die Datei in `downloads.pdf` ist mit einem Schlüssel verschlüsselt, der per HKDF aus dem Token, der Praxis und der Link-ID abgeleitet wird. Sie liegt im üblichen Feldformat mit Schlüssel-ID 0. So lässt sich der Link **auch bei gesperrter Praxis** abrufen. Der Mail-Ausgang speichert den versendeten Link als sensibles Feld. Bei aktiver Praxisverschlüsselung ist dieses Feld in der Datenbank verschlüsselt.
 - Der Link gilt 24 Stunden und für höchstens 5 Abrufe. Gezählt wird atomar beim Abruf (`UPDATE … RETURNING`). Die Info-Anfrage (GET) verbraucht keinen Abruf, sodass Vorschaudienste von Mailprogrammen das Kontingent nicht aufbrauchen.
 - Ein Hintergrundjob löscht abgelaufene Dateien und Tokens alle 10 Minuten. Scheitert der SMTP-Versand, wird der Link sofort ungültig.
 - Jeder Abruf steht ohne Benutzer im Zugriffsprotokoll.

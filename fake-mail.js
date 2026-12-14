@@ -1,7 +1,7 @@
 import nodemailer from 'nodemailer';
 import {createInvoicePdf,invoicePresentation,sendInlinePdf} from './invoice-pdf.js';
 import {isDraftInvoice} from './invoice-units.js';
-import {allowedRecipients,cleanEmail,sameEmail,validEmail} from './mail-policy.js';
+import {allowedRecipients,cleanEmail,invoiceDownloadIntro,sameEmail,validEmail} from './mail-policy.js';
 import {mail} from './db/mail.js';
 import {randomBytes,createHash} from 'node:crypto';
 import {patientSecrets,downloads} from './db/delivery.js';
@@ -11,7 +11,6 @@ import {newPdfPassword} from './crypto/pdf.js';
 export const downloadLifetime=24*60*60*1000;
 export const maxDownloads=5;
 const hash=value=>createHash('sha256').update(value).digest('hex');
-const expiryFormat=new Intl.DateTimeFormat('de-AT',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Vienna'});
 
 // Kennwort des Patienten für Rechnungs-PDFs; wird beim ersten Bedarf erzeugt.
 export function pdfPasswordFor(db,patient){
@@ -130,13 +129,14 @@ export function registerFakeMail(app,{get,setting,registry,publicUrl,linksAllowe
         sentAt:new Date().toISOString(),filename:pdf.filename,pdf:pdf.bytes,sentPdf:protect?sent.bytes:null,delivery,protected:protect},{sender:sending.sender,mode:sending.mode,state:sending.transport?'sending':'sent'});
       if(!inserted){db.exec('ROLLBACK');return reply(find(id));}
       if(delivery==='link'){
-        // Der Token steht nur in der Mail. Gespeichert werden sein Hash und
-        // die mit einem daraus abgeleiteten Schlüssel verschlüsselte Datei.
+        // Der öffentliche Download speichert den Token-Hash und die mit
+        // einem daraus abgeleiteten Schlüssel verschlüsselte Datei.
         const token=randomBytes(32).toString('base64url'), tokenId=hash(token), expires=Date.now()+downloadLifetime;
         downloads.add(db,{id:tokenId,token,invoice:invoice.id,mail:id,filename:sent.filename,pdf:sent.bytes,protected:protect,expires,maxDownloads});
         registry.downloadTokens.create(tokenId,req.account.id,expires);
         downloadUrl=new URL('/rechnung#'+token,sending.linkBase).href;
-        message=text+'\n\nIhre Rechnung können Sie bis '+expiryFormat.format(expires)+' Uhr hier herunterladen:\n'+downloadUrl;
+        mail.setDownloadUrl(db,id,downloadUrl);
+        message=text+'\n\n'+invoiceDownloadIntro+' '+downloadUrl;
       }
       db.exec('COMMIT');
     }catch(error){db.exec('ROLLBACK');throw error;}
@@ -163,7 +163,9 @@ export function registerFakeMail(app,{get,setting,registry,publicUrl,linksAllowe
   });
   app.get('/api/mail/sent/:id',(req,res)=>{
     const message=mail.deliveredMessage(req.db,req.params.id);
-    return message?res.json(message):res.sendStatus(404);
+    if(!message)return res.sendStatus(404);
+    const {download_url,...details}=message;
+    return res.json({...details,downloadUrl:download_url});
   });
   app.get('/api/mail/sent/:id/pdf',(req,res)=>{
     const file=mail.deliveredPdf(req.db,req.params.id);
