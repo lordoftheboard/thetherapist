@@ -680,14 +680,18 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
     setTreatmentAppointment(undefined);
     if(protocolAppointment)location.hash=patientUrl(patient.id);
   }
+  const [timelineNow,setTimelineNow]=useState(()=>agendaClock.format());
+  useEffect(()=>{
+    const timer=setInterval(()=>setTimelineNow(agendaClock.format()),15000);
+    return ()=>clearInterval(timer);
+  },[]);
   const [activePhoto,setActivePhoto]=useState(null);
   const photoTrigger=useRef(null);
   const {data:invoiceSummary,error:invoiceSummaryError}=usePatientInvoiceSummary(api,patient?.id,data);
   if(!patient) return <><a className="backLink" href="#patients"><ChevronLeft size={17}/> Alle Patienten</a><h1>Patientenakte nicht gefunden</h1></>;
 
   const appointments=data.appointments.filter(item=>item.patient===patient.id).map(item=>({...item,type:'appointments'}));
-  const time=new Intl.DateTimeFormat('de-DE',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Europe/Berlin'}).format();
-  const isUpcoming=item=>item.date+item.time>today+time;
+  const isUpcoming=item=>item.date+' '+item.time>timelineNow;
   const upcoming=appointments.filter(isUpcoming).sort(order);
   const past=appointments.filter(item=>!isUpcoming(item)).sort((a,b)=>order(b,a));
   const documentation=data.findings.filter(item=>item.patient===patient.id).map(item=>({...item,type:'findings'})).sort((a,b)=>order(b,a)||(b.created||0)-(a.created||0));
@@ -729,7 +733,7 @@ function PatientPage({billing,clinical,patient,protocolAppointment,data,refresh,
   const invoices=data.invoices.filter(item=>item.patient===patient.id).sort(compareInvoicesDescending);
   const invoiced=invoicedSessionIds(invoices,patient.id);
   const draftSessions=draftSessionIds(invoices,patient.id);
-  const entryProps={patientName:patient.name,treatmentRates:data.treatmentRates||[],saveEntry,removeEntry,upload,uploadPhoto,working,openPhoto,invoiced,draftSessions,setFullscreenSidebar};
+  const entryProps={patientName:patient.name,timelineNow,treatmentRates:data.treatmentRates||[],saveEntry,removeEntry,upload,uploadPhoto,working,openPhoto,invoiced,draftSessions,setFullscreenSidebar};
   const durations=new Map();
   for(const item of documentation){
     if(!isBillableSession(item,patient.id,today)||invoiced.has(item.id))continue;
@@ -908,7 +912,7 @@ function withTreatmentRate(entry,options){
   const duration=durations?.has(entry.duration)?entry.duration:sessionDurations.find(value=>durations?.has(value));
   return {...entry,therapy,duration};
 }
-function TherapyEntry({item,patientName,treatmentRates,saveEntry,removeEntry,upload,uploadPhoto,working,finish,invoiced,draftSessions,attachments=[],onViewResponse,onViewHistory,openPhoto,questionnaireActions,setFullscreenSidebar}){
+function TherapyEntry({item,patientName,timelineNow,treatmentRates,saveEntry,removeEntry,upload,uploadPhoto,working,finish,invoiced,draftSessions,attachments=[],onViewResponse,onViewHistory,openPhoto,questionnaireActions,setFullscreenSidebar}){
   const [details,setDetails]=useState(!item.id);
   const [draft,setDraft]=useState(()=>{
     if(item.kind!=='session'||item.id)return item;
@@ -1005,6 +1009,7 @@ function TherapyEntry({item,patientName,treatmentRates,saveEntry,removeEntry,upl
         <div className="therapyMeta">
           <span className="therapyEntryType">{session&&item.planned?'Vorbereitungsnotiz':isFinding?(kind?.label||'Befund'):'Termin'}</span>
           <time dateTime={draft.date+(draft.time?'T'+draft.time:'')}>{short(draft.date)}{draft.time?' · '+draft.time+' Uhr':''}</time>
+          {draft.date+' '+(draft.time||'')>timelineNow&&<span className="therapyFuture"><Clock3 size={13} aria-hidden="true"/> Zukünftig</span>}
           {item.kind==='session'&&draft.duration&&<span>{draft.duration} min</span>}
           {draft.houseVisit&&<span>Hausbesuch</span>}
           {draft.freeOfCharge&&<Status value="Gratis"/>}
