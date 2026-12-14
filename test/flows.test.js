@@ -287,6 +287,10 @@ test('Lokal und im Praxisnetz: immer geschütztes PDF im Anhang, keine Links', a
   const password = sent.data.password;
   // Das Archiv enthält die ungeschützte Fassung.
   assert.match(await pdfText((await api.get('/api/mail/sent/' + attachment.id + '/pdf')).data), /Rechnung/);
+  const download = await api.get('/api/mail/sent/' + attachment.id + '/pdf?download=1');
+  assert.equal(download.status, 200);
+  await assert.rejects(pdfText(download.data.slice(0)), {name: 'PasswordException'});
+  assert.match(await pdfText(download.data, password), /Rechnung/);
   assert.deepEqual((await api.get('/api/patients/' + patient.id + '/pdf-password')).data, {password});
 
   const link = await api.post('/api/invoices/' + draft.id + '/email', {...attachment, id: randomUUID(), delivery: 'link'});

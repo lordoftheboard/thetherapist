@@ -215,6 +215,7 @@ export function SentMail({api,Dialog}){
     api('mail/sent/'+encodeURIComponent(selected.id)).then(value=>{if(active)setDetail(value);}).catch(cause=>{if(active)setDetailError(cause.message);});
     return ()=>{active=false;};
   },[api,selected]);
+  const archivedPdfUrl=selected?'/api/mail/sent/'+encodeURIComponent(selected.id)+'/pdf':null;
   return <>
     <div className="pageHead"><div><h1>Mail-Ausgang</h1><p>Versandte Rechnungen und lokale Testmails</p></div></div>
     <section className="panel" aria-label="Versendete E-Mails">
@@ -236,10 +237,12 @@ export function SentMail({api,Dialog}){
       {detailError?<p role="alert" className="error">{detailError}</p>:detail?<p className="mailBody">{detail.body}</p>:<p role="status">Nachricht wird geladen …</p>}
       <div className="dialogActions">
         <button type="button" className="outline" onClick={()=>setAttachment(true)}><Paperclip size={15}/> Archivierte Rechnung anzeigen</button>
+        {selected.downloadAvailable?<a className="outline" href={archivedPdfUrl+'?download=1'} download={selected.filename}><Download size={15}/> Versand-PDF herunterladen</a>
+          :<p className="hint">Für diese ältere Nachricht ist nur die Archivvorschau verfügbar.</p>}
       </div>
     </Dialog>}
     {selected&&attachment&&<Dialog title={selected.filename} className="invoicePdfDialog" onClose={()=>setAttachment(false)}>
-      <InvoicePreview url={'/api/mail/sent/'+encodeURIComponent(selected.id)+'/pdf'}/>
+      <InvoicePreview url={archivedPdfUrl}/>
     </Dialog>}
   </>;
 }

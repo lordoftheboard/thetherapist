@@ -127,7 +127,7 @@ export function registerFakeMail(app,{get,setting,registry,publicUrl,linksAllowe
     db.exec('BEGIN IMMEDIATE');
     try{
       const inserted=mail.record(db,{id,invoice:invoice.id,number:invoice.number,recipient:to,subject:title,body:text,
-        sentAt:new Date().toISOString(),filename:pdf.filename,pdf:pdf.bytes,delivery,protected:protect},{sender:sending.sender,mode:sending.mode,state:sending.transport?'sending':'sent'});
+        sentAt:new Date().toISOString(),filename:pdf.filename,pdf:pdf.bytes,sentPdf:protect?sent.bytes:null,delivery,protected:protect},{sender:sending.sender,mode:sending.mode,state:sending.transport?'sending':'sent'});
       if(!inserted){db.exec('ROLLBACK');return reply(find(id));}
       if(delivery==='link'){
         // Der Token steht nur in der Mail. Gespeichert werden sein Hash und
@@ -168,6 +168,11 @@ export function registerFakeMail(app,{get,setting,registry,publicUrl,linksAllowe
   app.get('/api/mail/sent/:id/pdf',(req,res)=>{
     const file=mail.deliveredPdf(req.db,req.params.id);
     if(!file)return res.sendStatus(404);
+    if(req.query.download==='1'){
+      const bytes=file.sent_pdf||(file.protected?null:file.pdf);
+      if(!bytes)return res.status(404).json({error:'Die geschützte Versanddatei wurde für diese Nachricht noch nicht archiviert.'});
+      return res.attachment(file.filename).type('pdf').send(Buffer.from(bytes));
+    }
     sendInlinePdf(res,file.filename,file.pdf);
   });
 }

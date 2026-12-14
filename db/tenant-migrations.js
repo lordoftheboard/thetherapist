@@ -537,5 +537,12 @@ export const tenantMigrations=[
     up(db){
       db.exec('ALTER TABLE findings ADD COLUMN free_of_charge INTEGER');
     }
+  },
+  {
+    version:12,
+    name:'Versandfassung von Rechnungs-PDFs archivieren',
+    up(db){
+      db.exec('ALTER TABLE sent_mail ADD COLUMN sent_pdf BLOB');
+    }
   }
 ];

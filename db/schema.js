@@ -61,7 +61,7 @@ export const tenantColumns={
   // Nur IDs, Routen und Status. user_name ist der Name von Praxispersonal.
   audit_log:{id:S,at:S,user:S,user_name:G,role:S,method:S,route:S,target:S,status:S},
 
-  sent_mail:{id:S,invoice:S,number:S,recipient:X,subject:X,body:X,sentAt:S,filename:X,pdf:X,delivery:S,protected:S},
+  sent_mail:{id:S,invoice:S,number:S,recipient:X,subject:X,body:X,sentAt:S,filename:X,pdf:X,sent_pdf:X,delivery:S,protected:S},
   patient_secrets:{patient:S,pdf_password:X},
   downloads:{id:S,invoice:S,mail:S,filename:S,pdf:T,protected:S,created:S,expires:S,max_downloads:S,downloads:S},
   mail_delivery:{id:S,sender:G,mode:S,state:S},
