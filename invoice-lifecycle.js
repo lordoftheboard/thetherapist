@@ -1,9 +1,10 @@
+import {prepareInvoiceRows} from './tariff-types.js';
 import {randomUUID} from 'node:crypto';
 import {isDraftInvoice,isIssuedInvoice,invoicedSessionIds,isBillableSession} from './invoice-units.js';
 import {prescriptionReferences} from './prescriptions.js';
 import {pricePrescription,PrescriptionBillingError} from './prescription-billing.js';
 import {priceSessions,TariffError} from './tariffs.js';
-import {invoicePresentation} from './invoice-pdf.js';
+import {defaultPaymentText,invoicePresentation} from './invoice-pdf.js';
 import {nextInvoiceNumber as nextNumber,invoiceDocuments} from './db/billing.js';
 
 function snapshot(db,invoice,patient,account,setting){
@@ -36,6 +37,37 @@ class InvoiceActionError extends Error{
 }
 
 export function registerInvoiceLifecycle(app,{get,save,records,setting,today}){
+  app.get('/api/invoices/:id/draft-layout',(req,res)=>{
+    const current=get(req.db,'invoices',req.params.id);
+    if(!current||!isDraftInvoice(current))return res.sendStatus(404);
+    const patient=get(req.db,'patients',current.patient);
+    const paymentText=current.customPaymentText?'':defaultPaymentText(current,patient,invoicePresentation(req.db,req.account,setting));
+    res.json({paymentText});
+  });
+  app.post('/api/invoices/:id/draft-layout',(req,res)=>{
+    const db=req.db;
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      const current=get(db,'invoices',req.params.id);
+      if(!current)throw new InvoiceActionError('Rechnung nicht gefunden.',404);
+      if(!isDraftInvoice(current))throw new InvoiceActionError('Nur Entwürfe können bearbeitet werden.');
+      if(req.body?.revision!==current.revision)throw new InvoiceActionError('Der Entwurf wurde inzwischen geändert. Bitte öffne ihn erneut.');
+      const {rows,footerText,customPaymentText=current.customPaymentText??false}=req.body;
+      const edited=prepareInvoiceRows(current,rows);
+      if(!edited||typeof footerText!=='string'||footerText.length>4000||typeof customPaymentText!=='boolean'){
+        throw new InvoiceActionError('Bitte Positionen, Behandlungstage und Zusatztext prüfen.',422);
+      }
+      const result={...current,editedRows:JSON.stringify(edited.rows),footerText:footerText.trim(),customPaymentText,amount:edited.totalCents/100};
+      save(db,'invoices',result,{expectedRevision:current.revision});
+      db.exec('COMMIT');
+      return res.json(result);
+    }catch(error){
+      db.exec('ROLLBACK');
+      if(error instanceof InvoiceActionError)return res.status(error.status).json({error:error.message});
+      throw error;
+    }
+  });
+
   app.post('/api/invoices/:id/:action',(req,res,next)=>{
     const {action,id}=req.params;
     if(!['issue','cancel','credit'].includes(action))return next();
@@ -62,7 +94,9 @@ export function registerInvoiceLifecycle(app,{get,save,records,setting,today}){
           if(ids.some(session=>assigned.has(session)))throw new InvoiceActionError('Mindestens eine Behandlung wurde bereits verrechnet.');
           priced=ids.length?priceSessions(db,sessions):null;
         }
-        const amount=priced?priced.totalCents/100:current.amount;
+        const edited=current.editedRows&&prepareInvoiceRows({...current,positions:priced?.positions||current.positions},JSON.parse(current.editedRows));
+        if(current.editedRows&&!edited)throw new InvoiceActionError('Die Behandlungsgrundlage wurde geändert. Prüfe bitte die Positionen im Entwurf erneut.');
+        const amount=edited?edited.totalCents/100:priced?priced.totalCents/100:current.amount;
         if(!Number.isFinite(amount)||amount<=0||amount>1000000)throw new InvoiceActionError('Der Rechnungsbetrag ist ungültig.',422);
         if(!patient)throw new InvoiceActionError('Die Patientenakte ist nicht mehr verfügbar.');
         result={...current,date,amount,sessionIds:ids,status:'Offen',number:nextNumber(db,date)};
@@ -85,7 +119,8 @@ export function registerInvoiceLifecycle(app,{get,save,records,setting,today}){
           if(current.creditFor)throw new InvoiceActionError('Eine Gutschrift kann nur storniert werden.');
           if(!patient)throw new InvoiceActionError('Die Patientenakte ist nicht mehr verfügbar.');
           const positions=current.positions?.map(unit=>({...unit,priceCents:-unit.priceCents,houseCents:-unit.houseCents}));
-          result={id:randomUUID(),patient:current.patient,date,title:current.title,amount:-current.amount,
+          const editedRows=current.editedRows&&JSON.stringify(JSON.parse(current.editedRows).map(row=>({...row,priceCents:-row.priceCents,totalCents:-row.totalCents})));
+          result={editedRows,footerText:current.customPaymentText?undefined:current.footerText,id:randomUUID(),patient:current.patient,date,title:current.title,amount:-current.amount,
             status:'Offen',sessionIds:[],positionMode:current.positionMode,positions,number:nextNumber(db,date),creditFor:id,referenceNumber:current.number};
         }
       }

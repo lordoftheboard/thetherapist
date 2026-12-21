@@ -242,7 +242,7 @@ export function reportsFor(db,records,withSource=false){
       }
       let paid=invoice.status==='Bezahlt'&&!invoice.creditedCents?invoice.cents:invoice.allocatedCents;
       invoice.settledSessionIds=[];
-      if(invoice.prescription){
+      if(invoice.prescription||invoice.editedRows){
         if(paid>=invoice.cents)invoice.settledSessionIds.push(...(invoice.sessionIds||[]));
         continue;
       }

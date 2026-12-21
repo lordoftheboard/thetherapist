@@ -88,6 +88,8 @@ export function InvoiceSettings({api,onSaved}){
       <label>IBAN für Überweisungen<input placeholder="AT…" autoCapitalize="characters" spellCheck={false} value={form.iban} onChange={event=>change('iban',event.target.value)}/></label>
       <label>Kontoinhaber<input maxLength={70} placeholder={form.name} value={form.accountHolder||''} onChange={event=>change('accountHolder',event.target.value)}/>
         <small className="hint">Für den QR-Code zur Überweisung. Leer lassen, wenn das Konto auf den Namen des Therapeuten läuft. Banken prüfen den Empfängernamen.</small></label>
+      <label>Zahlungsziel (Tage)<input type="number" min="0" max="365" step="1" required value={form.paymentDueDays??14}
+        onChange={event=>change('paymentDueDays',event.target.value===''?'':Number(event.target.value))}/></label>
       <label>Grußformel<textarea rows={2} maxLength={500} value={form.greeting} onChange={event=>change('greeting',event.target.value)}/></label>
       <fieldset className="invoiceSignatureOptions">
         <legend>Unterschrift auf Rechnungen</legend>

@@ -45,7 +45,9 @@ export const entities={
     fields:[
       ['patient','patient','text'],['title','title','text'],['date','date','text'],['amount','amount_cents','cents'],
       ['status','status','text'],['number','number','text'],['positionMode','position_mode','text'],
-      ['creditFor','credit_for','text'],['referenceNumber','reference_number','text'],['cancelledOn','cancelled_on','text'],['prescription','prescription','text']
+      ['creditFor','credit_for','text'],['referenceNumber','reference_number','text'],['cancelledOn','cancelled_on','text'],['prescription','prescription','text'],
+      ['editedRows','edited_rows','text'],['footerText','footer_text','text'],['customPaymentText','custom_payment_text','bool'],['paymentTerms','payment_terms','text'],
+      ['paymentIban','payment_iban','text'],['paymentReference','payment_reference','text']
     ],
     // Als eigene Tabellen gespeichert, siehe records.js.
     children:['sessionIds','positions']

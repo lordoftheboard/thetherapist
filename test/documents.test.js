@@ -146,15 +146,31 @@ test('Ganze Verordnung berechnen und ausstellen mit verordneter Menge und tatsä
   assert.equal((await api.post('/api/invoices/'+issued.data.id+'/credit')).status,200);
   const actualDraft=await api.post('/api/records/invoices',{...invoice,prescription:'',sessionIds:sessionIds.slice(0,2)});
   assert.equal(actualDraft.status,200);
+  const previewChanges={
+    revision:actualDraft.data.revision,
+    rows:[{label:'Physiotherapie',quantity:2,duration:40,priceCents:6500,dates:['2026-01-05','2026-01-06'],addedDates:['2026-01-06']}],
+    footerText:'Individueller Zusatztext'
+  };
+  const editor='/api/invoices/'+actualDraft.data.id+'/draft-layout';
+  const invalid=await api.post(editor,{...previewChanges,rows:[{...previewChanges.rows[0],dates:['2026-01-06'],addedDates:[]}]});
+  assert.equal(invalid.status,422);
+  const updated=await api.post(editor,previewChanges);
+  assert.equal(updated.status,200,JSON.stringify(updated.data));
+  assert.equal(updated.data.amount,130);
   const actual=await api.post('/api/invoices/'+actualDraft.data.id+'/issue');
   assert.equal(actual.status,200);
+  assert.equal(actual.data.amount,130);
+  assert.equal((await api.post(editor,previewChanges)).status,409);
   const actualPdf=await api.get('/api/invoices/'+actual.data.id+'/pdf');
   const actualTask=getDocument({data:new Uint8Array(actualPdf.data),verbosity:0});
   try{
     const page=await (await actualTask.promise).getPage(1);
     const text=(await page.getTextContent()).items.map(item=>item.str).join(' ');
     assert.equal((text.match(/Überweisung vom 03\.01\.2026 · Dr\. Eva Muster/g)||[]).length,1);
-    assert.doesNotMatch(text,/Verordnete Leistung/);
+    assert.doesNotMatch(text,/Verordnete Leistung|07\.01\.2026/);
+    assert.match(text,/06\.01\.2026/);
+    assert.match(text,/Individueller Zusatztext/);
+    assert.match(text,/40 min/);
   }finally{await actualTask.destroy();}
   assert.equal((await api.post('/api/invoices/'+actual.data.id+'/cancel')).status,200);
   assert.equal((await api.post('/api/records/invoices',invoice)).status,200);

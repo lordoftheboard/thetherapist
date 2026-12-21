@@ -51,8 +51,8 @@ export function TariffSettings({api,today,onSaved}){
   </>;
 }
 
-export function InvoicePositionTable({positions,mode}){
-  const rows=invoicePositions(positions||[],mode);
+export function InvoicePositionTable({positions,mode,editedRows}){
+  const rows=editedRows?JSON.parse(editedRows):invoicePositions(positions||[],mode);
   if(!rows.length)return null;
   return <div className="invoicePositions"><table>
     <thead><tr><th>Leistung</th><th>Datum</th><th>Dauer</th><th>Anzahl</th><th>Einzelpreis</th><th>Betrag</th></tr></thead>
@@ -60,9 +60,12 @@ export function InvoicePositionTable({positions,mode}){
   </table></div>;
 }
 
-export function InvoiceDraftNotes({positions=[],prescription,sessionIds=[],findings,prescriptions}){
+export function InvoiceDraftNotes({positions=[],prescription,sessionIds=[],findings,prescriptions,editedRows}){
   const ids=new Set(prescription?[prescription]:findings.filter(item=>item.prescription&&sessionIds.includes(item.id)).map(item=>item.prescription));
-  const dates=[...new Set(positions.flatMap(item=>item.treatmentDates?JSON.parse(item.treatmentDates):[]))].sort().map(dateLabel);
+  const treatmentDates=prescription&&editedRows
+    ?JSON.parse(editedRows).flatMap(row=>row.dates)
+    :positions.flatMap(item=>item.treatmentDates?JSON.parse(item.treatmentDates):[]);
+  const dates=[...new Set(treatmentDates)].sort().map(dateLabel);
   return <>
     {dates.length>0&&<p>Behandlungen am {new Intl.ListFormat('de-AT').format(dates)}</p>}
     {prescriptions.filter(entry=>ids.has(entry.id)&&(entry.date||entry.doctor)).map(entry=><p key={entry.id}>

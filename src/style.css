@@ -737,3 +737,13 @@ dialog.documentViewer .dialogBody { max-height: 92vh; display: flex; flex-direct
 .prescriptionList small { color: var(--muted); }
 .prescriptionList a { justify-self: start; margin-top: 4px; }
 .prescriptionService { display: grid; gap: 4px; padding-block: 6px; }
+.invoiceFooterText { white-space: pre-wrap; overflow-wrap: anywhere; }
+.therapyBillingStatus { padding: 3px 7px; border-radius: 6px; background: #f0edf5; color: #51465f; font-weight: 700; }
+.therapyBillingStatusDone { background: #e3f5e9; color: #205937; }
+.invoiceDraftDialog { width: min(94vw, 880px); }
+.invoiceDraftEditor .invoicePositions { overflow-x: auto; }
+.invoiceDraftEditor table { min-width: 650px; }
+.invoiceDraftEditor td { vertical-align: top; }
+.invoiceDraftEditor td input[type='number'] { min-width: 72px; }
+.invoiceDateEditor { min-width: 145px; }
+.invoiceDateEditor summary { cursor: pointer; }

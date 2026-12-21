@@ -20,7 +20,7 @@ export const tenantColumns={
   appointments:{id:S,revision:S,patient:S,date:S,time:S,duration:S,title:X,sms:S,notes:X,cancelled:S,house_visit:S,legacy:X},
   findings:{id:S,revision:S,patient:S,kind:S,title:X,date:S,time:S,duration:S,therapy:X,house_visit:S,free_of_charge:S,planned:S,prescription:S,prescription_service:X,notes:X,created:S,legacy:X},
   invoices:{id:S,revision:S,patient:S,title:X,date:S,amount_cents:S,status:S,number:S,position_mode:S,credit_for:S,
-    reference_number:S,cancelled_on:S,prescription:S,legacy:X},
+    reference_number:S,cancelled_on:S,prescription:S,edited_rows:X,footer_text:X,custom_payment_text:S,payment_terms:X,payment_iban:X,payment_reference:X,legacy:X},
   invoice_sessions:{invoice:S,position:S,session:S},
   invoice_positions:{invoice:S,position:S,session:S,date:S,duration:S,therapy:X,price_cents:S,house_cents:S,quantity:S,treatment_dates:X},
   invoice_sequences:{year:S,last:S},

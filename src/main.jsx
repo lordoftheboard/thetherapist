@@ -2,6 +2,7 @@ import {allowedRecipients} from '../mail-policy.js';
 import {MailComposer,SentMail,PatientPdfPassword,PublicDownload} from './fake-mail.jsx';
 import {BillingScheduleSettings,UnbilledServices} from './billing-schedule.jsx';
 import {appointmentsWithoutProtocol} from '../appointment-documentation.js';
+import {InvoiceDraftEditor} from './invoice-draft-editor.jsx';
 import {InvoicePreview} from './invoice-preview.jsx';
 import {InvoiceSettings} from './invoice-settings.jsx';
 import {CardPaymentSettings,CardPayment} from './card-payments.jsx';
@@ -564,7 +565,7 @@ function App(){
           await refresh();
         },()=>{setModal(null);notify('Termin vereinbart: '+short(date)+' um '+time+' Uhr.');})}/>
     </Dialog>}
-    {modal&&!modal.booking&&<Dialog title={modal.type?(modal.form.id?titles[modal.type]+' bearbeiten':{patients:'Patient hinzufügen',appointments:'Neuer Termin',findings:'Neuer Befund',invoices:'Neue Rechnung'}[modal.type]):invoice?invoiceTitle(invoice):modal.confirm?(modal.confirm.type==='patients'?'Patient löschen':'Eintrag löschen'):'Hilfe & Informationen'} onClose={()=>{setModal(null);setError('');}}>
+    {modal&&!modal.booking&&<Dialog className={draftInvoice?'invoiceDraftDialog':undefined} title={modal.type?(modal.form.id?titles[modal.type]+' bearbeiten':{patients:'Patient hinzufügen',appointments:'Neuer Termin',findings:'Neuer Befund',invoices:'Neue Rechnung'}[modal.type]):invoice?invoiceTitle(invoice):modal.confirm?(modal.confirm.type==='patients'?'Patient löschen':'Eintrag löschen'):'Hilfe & Informationen'} onClose={()=>{setModal(null);setError('');}}>
       {error&&<p role="alert" className="error">{error}</p>}
       {modal.type&&<form className="recordForm" onSubmit={submit}>
         <RecordFields type={modal.type} form={modal.form} patients={data.patients} findings={data.findings} invoices={data.invoices} prescriptions={data.prescriptions||[]}
@@ -579,10 +580,22 @@ function App(){
           <p>{patient(invoice.patient)?.name}{!draftInvoice&&' · Rechnungsdatum '+short(invoice.date)}</p>
           {invoice.referenceNumber&&<p>Bezug zur Rechnung {invoice.referenceNumber}</p>}
           <h3>{invoice.title}</h3>
-          <InvoicePositionTable positions={invoice.positions} mode={invoice.positionMode}/>
+          {draftInvoice&&!modal.invoiceAction?<InvoiceDraftEditor key={invoice.id+':'+invoice.revision} invoice={invoice} api={api}
+            onDirty={()=>setModal(current=>current?.invoice?.id===invoice.id&&!current.draftDirty?{...current,draftDirty:true}:current)}
+            onSaved={async saved=>{
+              setModal(current=>current?.invoice?.id===saved.id?{...current,invoice:saved,draftDirty:false}:current);
+              await refresh();
+              notify('Rechnungsentwurf gespeichert.');
+            }}>
+              <InvoiceDraftNotes prescription={invoice.prescription} sessionIds={invoice.sessionIds}
+                findings={data.findings} prescriptions={data.prescriptions||[]}/>
+            </InvoiceDraftEditor>:<>
+          <InvoicePositionTable positions={invoice.positions} mode={invoice.positionMode} editedRows={invoice.editedRows}/>
           {draftInvoice&&<InvoiceDraftNotes positions={invoice.positions} prescription={invoice.prescription} sessionIds={invoice.sessionIds}
-            findings={data.findings} prescriptions={data.prescriptions||[]}/>}
+            findings={data.findings} prescriptions={data.prescriptions||[]} editedRows={invoice.editedRows}/>}
+          {invoice.footerText&&<p className="invoiceFooterText">{invoice.footerText}</p>}
           <strong>{money(invoice.amount)}</strong>
+          </>}
           <div className="invoiceStatuses"><Status value={invoiceState(invoice)}/>
             {isIssuedInvoice(invoice)&&!invoice.creditFor&&<Status value={hasCredit?'Gutgeschrieben':invoice.displayStatus||invoice.status}/>}
           </div>
@@ -598,13 +611,13 @@ function App(){
               onClick={()=>modal.invoiceAction==='delete'?remove('invoices',invoice.id):applyInvoiceAction(invoice,modal.invoiceAction)}>{{delete:'Entwurf löschen',issue:'Jetzt ausstellen',cancel:'Storno bestätigen',credit:'Gutschrift ausstellen'}[modal.invoiceAction]}</button>
           </div>
         </div>:<div className="dialogActions invoiceDetailActions">
-          {draftInvoice&&<button type="button" className="outline" onClick={()=>edit('invoices',invoice)}>Bearbeiten</button>}
+          {draftInvoice&&<button type="button" className="outline" disabled={modal.draftDirty} onClick={()=>edit('invoices',invoice)}>Behandlungsauswahl ändern</button>}
           {draftInvoice&&<button type="button" className="outline danger" onClick={()=>confirmInvoiceDraftDeletion(invoice)}>Entwurf löschen</button>}
-          {draftInvoice&&<button type="button" className="primary" onClick={()=>setModal({...modal,invoiceAction:'issue'})}>Rechnung ausstellen</button>}
+          {draftInvoice&&<button type="button" className="primary" disabled={modal.draftDirty} onClick={()=>setModal({...modal,invoiceAction:'issue'})}>Rechnung ausstellen</button>}
           {correctable&&<button type="button" className="outline danger" onClick={()=>setModal({...modal,invoiceAction:'cancel'})}>Stornieren</button>}
           {correctable&&!invoice.creditFor&&<button type="button" className="outline" onClick={()=>setModal({...modal,invoiceAction:'credit'})}>Gutschrift erstellen</button>}
           {!draftInvoice&&<button type="button" ref={invoiceMailButton} className="outline" aria-haspopup="dialog" onClick={()=>setModal({...modal,mailOpen:true})}><Mail size={16}/> Per E-Mail versenden</button>}
-          <button type="button" ref={invoicePdfButton} className={draftInvoice?'outline':'primary'} aria-haspopup="dialog" onClick={()=>setModal({...modal,pdfOpen:true})}>PDF anzeigen</button>
+          <button type="button" ref={invoicePdfButton} className={draftInvoice?'outline':'primary'} aria-haspopup="dialog" disabled={modal.draftDirty} onClick={()=>setModal({...modal,pdfOpen:true})}>PDF anzeigen</button>
         </div>}
       </>}
       {modal.confirm&&<>{modal.confirm.type==='patients'?<>
@@ -617,7 +630,7 @@ function App(){
       setModal({...modal,pdfOpen:false});
       requestAnimationFrame(()=>invoicePdfButton.current?.focus());
     }}>
-      <InvoicePreview key={invoice.id} url={'/api/invoices/'+encodeURIComponent(invoice.id)+'/pdf'}/>
+      <InvoicePreview key={invoice.id+':'+invoice.revision} url={'/api/invoices/'+encodeURIComponent(invoice.id)+'/pdf'}/>
     </Dialog>}
     {invoice&&modal.mailOpen&&<MailComposer api={api} Dialog={Dialog} invoice={invoice}
       onClose={()=>{setModal({...modal,mailOpen:false});requestAnimationFrame(()=>invoiceMailButton.current?.focus());}}
@@ -1035,6 +1048,9 @@ function TherapyEntry({item,prescriptions,patientName,timelineNow,treatmentRates
           {session&&<PrescriptionDurationWarning duration={draft.duration} prescription={selectedService}/>}
           {draft.houseVisit&&<span>Hausbesuch</span>}
           {draft.freeOfCharge&&<Status value="Gratis"/>}
+          {session&&item.id&&!item.planned&&!item.freeOfCharge&&<span className={'therapyBillingStatus'+(invoiced.has(item.id)?' therapyBillingStatusDone':'')}>
+            {invoiced.has(item.id)?'Verrechnet':draftSessions.has(item.id)?'Im Rechnungsentwurf':'Nicht verrechnet'}
+          </span>}
         </div>
         {(!isFinding||item.kind!=='session')&&<h3>{draft.title}</h3>}
       </div>

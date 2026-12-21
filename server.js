@@ -5,7 +5,7 @@ import {registerBillingSchedule} from './billing-schedule.js';
 import {registerInvoiceLifecycle,snapshotLegacyInvoices} from './invoice-lifecycle.js';
 import {invoicePresentation,registerInvoicePdf} from './invoice-pdf.js';
 import {registerTariffs,priceSessions,TariffError} from './tariffs.js';
-import {therapyTypes,defaultTherapyType,positionModes} from './tariff-types.js';
+import {therapyTypes,defaultTherapyType,positionModes,prepareInvoiceRows} from './tariff-types.js';
 import {isDraftInvoice,invoicedSessionIds,draftSessionIds,isBillableSession,sessionDurations,defaultSessionDuration,sessionStart} from './invoice-units.js';
 import {normalizeIban,validIban,registerBanking} from './banking.js';
 import {registerCardPayments,cardPaymentSummary} from './payments/routes.js';
@@ -554,12 +554,26 @@ app.post('/api/records/:type',(req,res)=>{
       }
       const currentDate=berlin();
       const prescription=req.body.prescription??current?.prescription;
+      function retainLayout(){
+        record.footerText=current?.footerText;
+        record.customPaymentText=current?.customPaymentText;
+        record.paymentTerms=current?.paymentTerms;
+        record.paymentIban=current?.paymentIban;
+        record.paymentReference=current?.paymentReference;
+        const previousIds=current?.sessionIds||[];
+        if(!current?.editedRows||current.patient!==record.patient||current.prescription!==record.prescription||
+          current.positionMode!==record.positionMode||previousIds.length!==record.sessionIds.length||
+          previousIds.some(id=>!record.sessionIds.includes(id)))return;
+        const edited=prepareInvoiceRows(record,JSON.parse(current.editedRows));
+        if(edited){record.editedRows=current.editedRows;record.amount=edited.totalCents/100;}
+      }
       if(prescription){
         if(!can(req.user.role,'clinical')){req.db.exec('ROLLBACK');return res.sendStatus(403);}
         if(typeof prescription!=='string')throw new PrescriptionBillingError('Ungültige Verordnung.');
         const priced=pricePrescription(req.db,{id:record.id,patient:record.patient,prescription},currentDate);
         if(priced.totalCents<=0||priced.totalCents>100000000)throw new TariffError('Der Rechnungsbetrag ist ungültig.');
         Object.assign(record,{prescription,sessionIds:priced.sessionIds,positions:priced.positions,amount:priced.totalCents/100,positionMode:'grouped'});
+        retainLayout();
         save(req.db,type,record,{expectedRevision:revision});
         req.db.exec('COMMIT');
         return res.json(record);
@@ -581,6 +595,7 @@ app.post('/api/records/:type',(req,res)=>{
       }else if(!old||old.sessionIds?.length){
         throw new TariffError('Bitte mindestens eine Behandlung auswählen.');
       }
+      retainLayout();
       if(!Number.isFinite(record.amount)||record.amount<=0||record.amount>1000000)throw new TariffError('Der Rechnungsbetrag ist ungültig.');
       record.amount=Math.round(record.amount*100)/100;
       save(req.db,type,record,{expectedRevision:revision});

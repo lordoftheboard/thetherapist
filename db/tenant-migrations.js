@@ -607,5 +607,41 @@ export const tenantMigrations=[
     up(db){
       db.exec('ALTER TABLE findings ADD COLUMN prescription_service TEXT');
     }
+  },
+  {
+    version:19,
+    name:'Bearbeitbare Rechnungsentwürfe',
+    up(db){
+      db.exec(`
+        ALTER TABLE invoices ADD COLUMN edited_rows TEXT;
+        ALTER TABLE invoices ADD COLUMN footer_text TEXT;
+      `);
+    }
+  },
+  {
+    version:20,
+    name:'Zahlungsangaben je Rechnung',
+    up(db){
+      db.exec(`
+        ALTER TABLE invoices ADD COLUMN payment_terms TEXT;
+        ALTER TABLE invoices ADD COLUMN payment_iban TEXT;
+        ALTER TABLE invoices ADD COLUMN payment_reference TEXT;
+      `);
+    }
+  },
+  {
+    version:21,
+    name:'Standard-Zahlungsangaben für Rechnungsentwürfe',
+    up(db){
+      db.exec(`UPDATE invoices SET payment_terms=NULL,payment_iban=NULL,payment_reference=NULL
+        WHERE status='Entwurf' AND (payment_terms IS NOT NULL OR payment_iban IS NOT NULL OR payment_reference IS NOT NULL)`);
+    }
+  },
+  {
+    version:22,
+    name:'Bearbeitbarer Überweisungstext',
+    up(db){
+      db.exec('ALTER TABLE invoices ADD COLUMN custom_payment_text INTEGER');
+    }
   }
 ];

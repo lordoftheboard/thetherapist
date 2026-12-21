@@ -64,7 +64,7 @@ test('Patientennummern werden fortlaufend vergeben und bleiben beim Bearbeiten',
 test('Rechnung enthält QR-Code und Zahlungsreferenz; Bankabgleich erkennt die Referenz', async () => {
   const api = await login();
   const saved = await api.post('/api/invoice-settings', {name: 'Lisa Wagner', practiceName: 'Praxis am Park', greeting: '', iban: 'AT61 1904 3002 3457 3201',
-    accountHolder: 'Lisa Wagner-Huber', email: '', therapistAddress: '', practiceAddress: ''});
+    accountHolder: 'Lisa Wagner-Huber', paymentDueDays: 21, email: '', therapistAddress: '', practiceAddress: ''});
   assert.equal(saved.status, 200, JSON.stringify(saved.data));
   assert.equal(saved.data.accountHolder, 'Lisa Wagner-Huber');
   const patient = (await api.post('/api/records/patients', {name: 'Quirin Referenz'})).data;
@@ -76,8 +76,10 @@ test('Rechnung enthält QR-Code und Zahlungsreferenz; Bankabgleich erkennt die R
 
   const draftPdf = await pdfText((await api.get('/api/invoices/' + draft.id + '/pdf')).data);
   const draftReference = patientNumberLabel(patient.number);
-  assert.match(draftPdf.text, new RegExp('Bitte unbedingt folgende Zahlungsreferenz verwenden:\\s+' + draftReference));
+  assert.match(draftPdf.text, new RegExp('Zahlungsreferenz:\\s+' + draftReference));
   assert.equal(paymentDetails(draft, patient, saved.data).payload.split('\n')[9], draftReference);
+  const expectedDueDate=new Date(Date.parse(today+'T00:00:00Z')+21*86400000).toISOString().slice(0,10).split('-').reverse().join('.');
+  assert.ok(draftPdf.text.replace(/\s+/g,' ').includes('Bitte um Überweisung auf Konto AT61 1904 3002 3457 3201 bis spätestens '+expectedDueDate));
   assert.match(draftPdf.text, /Mit der Banking-App scannen/);
   assert.equal(draftPdf.images, 1, 'Entwurf mit QR-Code');
 
@@ -88,12 +90,26 @@ test('Rechnung enthält QR-Code und Zahlungsreferenz; Bankabgleich erkennt die R
   const signedDraft = await pdfText((await api.get('/api/invoices/' + draft.id + '/pdf')).data);
   assert.equal(signedDraft.images, 2, 'Entwurf mit QR-Code und Unterschrift');
 
+  const layout='/api/invoices/'+draft.id+'/draft-layout';
+  const defaults=(await api.get(layout)).data.paymentText;
+  assert.ok(defaults.includes('bis spätestens '+expectedDueDate));
+  assert.ok(defaults.endsWith(draftReference));
+  const rows=[{label:'Physiotherapie',duration:45,quantity:1,priceCents:8000,dates:[session.date]}];
+  const customized=await api.post(layout,{revision:draft.revision,rows,footerText:'Individueller Überweisungstext',customPaymentText:true});
+  assert.equal(customized.status,200);
+  const updatedPdf=await pdfText((await api.get('/api/invoices/'+draft.id+'/pdf')).data);
+  assert.match(updatedPdf.text,/Individueller Überweisungstext/);
+  assert.doesNotMatch(updatedPdf.text,/Zahlungsreferenz:/);
+  assert.match(updatedPdf.text,/Mit der Banking-App scannen/);
+  assert.equal((await api.post(layout,{revision:customized.data.revision,rows,footerText:'',customPaymentText:false})).status,200);
+
   const issued = (await api.post('/api/invoices/' + draft.id + '/issue')).data;
   const unbilledAfterIssue = (await api.get('/api/billing/unbilled')).data.rows;
   assert.ok(!unbilledAfterIssue.some(item => item.id === patient.id));
   const reference = patientNumberLabel(patient.number) + ' ' + issued.number;
   const pdf = await pdfText((await api.get('/api/invoices/' + issued.id + '/pdf')).data);
-  assert.match(pdf.text, new RegExp('Bitte unbedingt folgende Zahlungsreferenz verwenden:\\s+' + reference));
+  assert.match(pdf.text, new RegExp('Zahlungsreferenz:\\s+' + reference));
+  assert.ok(pdf.text.replace(/\s+/g,' ').includes('bis spätestens '+expectedDueDate));
   assert.match(pdf.text, /Kontoinhaber: Lisa Wagner-Huber/);
   assert.match(pdf.text, /Mit der Banking-App scannen/);
   assert.equal(pdf.images, 2);

@@ -38,7 +38,7 @@ const rules=[
   ['POST',/^\/invoice-settings$/,'settings'],
   ['GET',/^\/invoice-numbering$/,'billing'],
   ['PUT',/^\/invoice-numbering$/,'settings'],
-  ['*',/^\/invoices\/[^/]+\/(?:pdf|email|issue|cancel|credit|card-payments?)$/,'billing'],
+  ['*',/^\/invoices\/[^/]+\/(?:pdf|email|issue|cancel|credit|draft-layout|card-payments?)$/,'billing'],
   ['*',/^\/card-payments\/(?:settings|readers)$/,'settings'],
   ['*',/^\/card-payments\/[^/]+$/,'billing'],
   ['GET',/^\/invoices\/export\.csv$/,'billing'],
