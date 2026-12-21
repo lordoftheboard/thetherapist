@@ -272,6 +272,7 @@ dialog p + p { margin-top: 12px; }
   border-radius: 7px 10px 0 0;
 }
 .therapyFuture { display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px; border-radius: 6px; background: #e4ecff; color: #264580; font-weight: 700; }
+.therapyDurationWarning { display: inline-block; padding: 3px 7px; border-radius: 6px; background: #fff0d6; color: #764610; font-weight: 700; }
 .therapyEntryType { color: var(--entry-label); font-weight: 700; }
 .inlineNewEntry { padding: 14px 16px; border-top: 1px solid var(--border); background: #f7f6fb; }
 @media (max-width: 460px) {
@@ -467,6 +468,7 @@ button.markableImage { cursor: crosshair; touch-action: manipulation; }
 .patientInvoiceRow .status.pink { color: #a43d63; }
 .invoiceSessionOptions { display: grid; gap: 5px; margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
 .invoiceSessionOptions legend { padding: 0 4px; font-size: 12px; font-weight: 600; }
+.invoiceSessionPrescription { display: block; margin-top: 2px; }
 
 .tariffPanel { margin-bottom: 16px; padding: 20px; }
 .tariffPanel h2 { margin: 0 0 14px; }
@@ -729,3 +731,9 @@ dialog.documentViewer .dialogBody { max-height: 92vh; display: flex; flex-direct
 .invoiceSignatureOptions legend { font-weight: 600; }
 .invoiceSignatureOptions > button { justify-self: start; }
 .invoiceSignatureDrawing { display: grid; gap: 8px; }
+
+.prescriptionList article { display: grid; gap: 5px; padding-block: 12px; border-top: 1px solid var(--border); }
+.prescriptionList progress { width: 100%; accent-color: var(--primary); }
+.prescriptionList small { color: var(--muted); }
+.prescriptionList a { justify-self: start; margin-top: 4px; }
+.prescriptionService { display: grid; gap: 4px; padding-block: 6px; }

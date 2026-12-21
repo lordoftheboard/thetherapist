@@ -11,6 +11,7 @@
 import express from 'express';
 import {randomUUID,createHash} from 'node:crypto';
 import {patientDocuments,imports,importedPhotos} from './db/documents.js';
+import {prescriptions,prescriptionTypes} from './prescriptions.js';
 import {sessionPhotos} from './db/tenant.js';
 import {historyEntries,isTextDocument} from './history-blocks.js';
 import {extractText} from './document-text.js';
@@ -96,6 +97,71 @@ export function registerDocuments(app,{records,get,today}){
     records.save(db,'findings',finding);
     imports.addFinding(db,importId,finding.id,preamble?'preamble':'history');
   }
+
+  app.post(['/api/patients/:id/prescriptions','/api/patients/:id/prescriptions/:prescription'],raw,(req,res)=>{
+    const patient=req.params.id;
+    if(!get(req.db,'patients',patient))return res.sendStatus(404);
+    const id=req.params.prescription;
+    const existing=id&&prescriptions.get(req.db,id,patient);
+    if(id&&!existing)return res.sendStatus(404);
+    const {therapy,units,duration,houseVisit,date}=req.query;
+    if(!validDate(date)||new Date(date).toISOString().slice(0,10)!==date){
+      return res.status(400).json({error:'Bitte ein gültiges Verordnungsdatum eingeben.'});
+    }
+    if(existing&&req.db.prepare('SELECT 1 FROM findings WHERE prescription=? AND date<? LIMIT 1').get(id,date)){
+      return res.status(409).json({error:'Mindestens eine zugeordnete Behandlung liegt vor diesem Datum. Hebe zuerst ihre Zuordnung auf.'});
+    }
+    const payload=req.query.services;
+    let services;
+    try{
+      services=payload===undefined?[{therapy,units:Number(units),duration:Number(duration),houseVisit:houseVisit==='true'}]:JSON.parse(payload);
+    }catch{
+      return res.status(400).json({error:'Ungültige Leistungspositionen.'});
+    }
+    const doctor=typeof req.query.doctor==='string'?req.query.doctor.trim():existing?.doctor??null;
+    if((payload!==undefined&&!doctor)||(doctor&&doctor.length>150)){
+      return res.status(400).json({error:'Bitte den Namen der verordnenden Ärztin oder des Arztes eingeben.'});
+    }
+    if(!Array.isArray(services)||!services.length||services.length>Object.keys(prescriptionTypes).length||
+      services.some(service=>!service||!Object.hasOwn(prescriptionTypes,service.therapy)||
+        !Number.isInteger(service.units)||service.units<1||service.units>999||
+        !Number.isInteger(service.duration)||service.duration<1||service.duration>480||typeof service.houseVisit!=='boolean')||
+      new Set(services.map(service=>service.therapy)).size!==services.length){
+      return res.status(400).json({error:'Bitte je Leistungsart eine Position mit gültiger Anzahl und Dauer erfassen.'});
+    }
+    if(existing&&req.db.prepare('SELECT id FROM findings WHERE prescription=?').all(id)
+      .some(({id: findingId})=>{
+        const finding=get(req.db,'findings',findingId);
+        const therapy=finding.prescriptionService||
+          (existing.services.length>1||services.length>1?(finding.therapy||'physio'):null);
+        return therapy&&!services.some(service=>service.therapy===therapy);
+      })){
+      return res.status(409).json({error:'Mindestens eine zugeordnete Behandlung passt zu keiner Leistungsposition. Hebe zuerst ihre Zuordnung auf.'});
+    }
+    const hasUpload=Boolean(req.query.name);
+    const upload=hasUpload||!existing?readUpload(req,res):null;
+    if((hasUpload||!existing)&&!upload)return;
+    const mime=upload&&documentType(upload.name,upload.bytes);
+    if(upload&&!(mime==='application/pdf'||mime.startsWith('image/'))){
+      return res.status(400).json({error:'Bitte ein PDF oder Foto der Verordnung auswählen.'});
+    }
+    const result=savepoint(req.db,()=>{
+      let documentId=existing?.document??null;
+      if(upload){
+        documentId=randomUUID();
+        patientDocuments.add(req.db,{...upload,id:documentId,patient,mime,size:upload.bytes.length});
+      }
+      const entry={id:id||randomUUID(),patient,document:documentId,...services[0],date,doctor,services};
+      prescriptions.save(req.db,entry);
+      return entry;
+    });
+    res.status(existing?200:201).json(result);
+  });
+
+  app.delete('/api/patients/:id/prescriptions/:prescription',(req,res)=>{
+    if(!prescriptions.remove(req.db,req.params.prescription,req.params.id))return res.sendStatus(404);
+    res.json({ok:true});
+  });
 
   app.get('/api/patients/:id/documents',(req,res)=>{
     if(!get(req.db,'patients',req.params.id))return res.sendStatus(404);

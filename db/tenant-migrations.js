@@ -551,5 +551,61 @@ export const tenantMigrations=[
     up(db){
       db.exec('ALTER TABLE sent_mail ADD COLUMN download_url TEXT');
     }
+  },
+  {
+    version:14,
+    name:'Verordnungen und zugeordnete Behandlungen',
+    up(db){
+      db.exec(`
+        CREATE TABLE prescriptions (
+          id TEXT PRIMARY KEY, patient TEXT NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+          document TEXT REFERENCES patient_documents(id) ON DELETE SET NULL,
+          therapy TEXT NOT NULL, units TEXT NOT NULL, duration TEXT NOT NULL,
+          house_visit TEXT NOT NULL, created INTEGER NOT NULL
+        );
+        CREATE INDEX prescriptions_patient ON prescriptions(patient);
+        ALTER TABLE findings ADD COLUMN prescription TEXT REFERENCES prescriptions(id) ON DELETE SET NULL;
+      `);
+    }
+  },
+  {
+    version:15,
+    name:'Verordnungsdatum',
+    up(db){
+      db.exec('ALTER TABLE prescriptions ADD COLUMN date TEXT');
+    }
+  },
+  {
+    version:16,
+    name:'Rechnungen nach Verordnung',
+    up(db){
+      db.exec(`
+        ALTER TABLE invoices ADD COLUMN prescription TEXT;
+        ALTER TABLE invoice_positions ADD COLUMN quantity INTEGER;
+        ALTER TABLE invoice_positions ADD COLUMN treatment_dates TEXT;
+      `);
+    }
+  },
+  {
+    version:17,
+    name:'Mehrere Leistungen und Arztname auf Verordnungen',
+    up(db){
+      db.exec(`
+        ALTER TABLE prescriptions ADD COLUMN doctor TEXT;
+        CREATE TABLE prescription_services (
+          prescription TEXT NOT NULL REFERENCES prescriptions(id) ON DELETE CASCADE,
+          position INTEGER NOT NULL,
+          therapy TEXT NOT NULL, units TEXT NOT NULL, duration TEXT NOT NULL, house_visit TEXT NOT NULL,
+          PRIMARY KEY(prescription,position)
+        );
+      `);
+    }
+  },
+  {
+    version:18,
+    name:'Verordnungsposition je Behandlung',
+    up(db){
+      db.exec('ALTER TABLE findings ADD COLUMN prescription_service TEXT');
+    }
   }
 ];

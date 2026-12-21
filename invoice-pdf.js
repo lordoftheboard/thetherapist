@@ -1,3 +1,4 @@
+import {prescriptionReferences} from './prescriptions.js';
 import {cleanEmail,validEmail} from './mail-policy.js';
 import {invoiceTitle,isDraftInvoice} from './invoice-units.js';
 import PDFDocument from 'pdfkit';
@@ -101,9 +102,11 @@ async function prepareSettingsImage(value,label,maxMb,width,height){
 // Mit password entsteht ein mit AES-256 (Revision 6) geschütztes PDF.
 export function createInvoicePdf(db,invoice,account,{get,setting},{password}={}){
   const presentation=invoiceDocuments.get(db,invoice.id)||{
-    patient:get(db,'patients',invoice.patient),practice:account.name,settings:invoicePresentation(db,account,setting)
+    patient:get(db,'patients',invoice.patient),practice:account.name,settings:invoicePresentation(db,account,setting),
+    prescriptions:isDraftInvoice(invoice)?prescriptionReferences(db,invoice):[]
   };
   if(!presentation.patient)return null;
+  const prescriptions=presentation.prescriptions||(presentation.prescription?[presentation.prescription]:[]);
   const filename=(isDraftInvoice(invoice)?'Rechnungsentwurf':invoice.number).replace(/[^a-zA-Z0-9_-]/g,'-')+'.pdf';
   const payment=paymentDetails(invoice,presentation.patient,presentation.settings);
   const qr=payment?.payload?QRCode.toBuffer(payment.payload,{errorCorrectionLevel:'M',margin:4,scale:8}):Promise.resolve(null);
@@ -115,7 +118,7 @@ export function createInvoicePdf(db,invoice,account,{get,setting},{password}={})
     doc.on('data',chunk=>chunks.push(chunk));
     doc.once('error',reject);
     doc.once('end',()=>resolve({filename,bytes:Buffer.concat(chunks)}));
-    renderInvoice(doc,invoice,presentation.patient,presentation.settings,presentation.settings.practiceName||presentation.practice,payment&&{...payment,png});
+    renderInvoice(doc,invoice,presentation.patient,presentation.settings,presentation.settings.practiceName||presentation.practice,payment&&{...payment,png},prescriptions);
     doc.end();
   }));
 }
@@ -134,7 +137,7 @@ export function sendInlinePdf(res,filename,bytes){
   res.type('pdf').set('Content-Disposition','inline; filename="'+filename+'"').send(Buffer.from(bytes));
 }
 
-function renderInvoice(doc,invoice,patient,settings,practice,payment){
+function renderInvoice(doc,invoice,patient,settings,practice,payment,prescriptions){
   const left=48;
   const width=doc.page.width-left*2;
   const bottom=doc.page.height-48;
@@ -166,7 +169,10 @@ function renderInvoice(doc,invoice,patient,settings,practice,payment){
   if(invoice.status==='Storniert')bold().fontSize(11).text('STORNIERT',left,doc.y+4,{width});
   bold().fontSize(13).text(invoice.title,left,doc.y+18,{width});
   let y=doc.y+18;
-  const columns=[['Leistung',151],['Datum',101],['Dauer',53],['Anz.',37],['Einzelpreis',76],['Betrag',width-418]];
+  const prescribed=invoice.positions?.some(unit=>unit.quantity);
+  const columns=prescribed
+    ?[['Verordnete Leistung',252],['Dauer',53],['Anz.',37],['Einzelpreis',76],['Betrag',width-418]]
+    :[['Leistung',151],['Datum',101],['Dauer',53],['Anz.',37],['Einzelpreis',76],['Betrag',width-418]];
   function tableRow(values,style){
     const isHeader=style==='header';
     doc.font(isHeader?'Helvetica-Bold':'Helvetica').fontSize(isHeader?9:10);
@@ -183,7 +189,7 @@ function renderInvoice(doc,invoice,patient,settings,practice,payment){
     let x=left;
     values.forEach((value,i)=>{
       const cell=columns[i][1];
-      doc.text(value,x+7,y+7,{width:cell-14,align:i>=3?'right':'left'});
+      doc.text(value,x+7,y+7,{width:cell-14,align:i>=columns.length-3?'right':'left'});
       x+=cell;
     });
     doc.moveTo(left,y+height).lineTo(left+width,y+height).lineWidth(0.5).stroke('#dedbea');
@@ -194,11 +200,28 @@ function renderInvoice(doc,invoice,patient,settings,practice,payment){
   if(!rows.length)tableRow([invoice.title,'','','','',money(Math.round(invoice.amount*100))]);
   rows.forEach((row,index)=>{
     const style=index%2?'stripe':'';
-    for(let offset=0;offset<row.dates.length;offset+=8){
+    if(prescribed){
+      tableRow([row.label,row.duration?row.duration+' min':'–',String(row.quantity),money(row.priceCents),money(row.totalCents)],style);
+      return;
+    }
+    for(let offset=0;offset<Math.max(1,row.dates.length);offset+=8){
       const dates=row.dates.slice(offset,offset+8).map(formatDate).join(', ');
-      tableRow(offset?[row.label,dates,'','','','']:[row.label,dates,row.duration?row.duration+' min':'–',String(row.dates.length),money(row.priceCents),money(row.totalCents)],style);
+      tableRow(offset?[row.label,dates,'','','','']:[row.label,dates,row.duration?row.duration+' min':'–',String(row.quantity),money(row.priceCents),money(row.totalCents)],style);
     }
   });
+  const notes=[];
+  if(prescribed){
+    const dates=[...new Set(rows.flatMap(row=>row.dates).filter(Boolean))].sort().map(formatDate);
+    if(dates.length)notes.push('Behandlungen am '+new Intl.ListFormat('de-AT').format(dates));
+  }
+  for(const {date,doctor} of prescriptions){
+    if(date||doctor)notes.push('Überweisung'+(date?' vom '+formatDate(date):'')+(doctor?' · '+doctor:''));
+  }
+  for(const text of notes){
+    if(y+10+normal().heightOfString(text,{width})>bottom){doc.addPage();y=52;}
+    normal().text(text,left,y+10,{width});
+    y=doc.y;
+  }
   normal();
   const greetingHeight=doc.heightOfString(settings.greeting,{width});
   // Mit Ruhezone (vier Module weißer Rand), wie der QR-Standard sie verlangt.

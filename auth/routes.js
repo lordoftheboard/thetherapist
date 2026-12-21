@@ -44,6 +44,7 @@ const rules=[
   ['GET',/^\/invoices\/export\.csv$/,'billing'],
   ['*',/^\/patients\/[^/]+\/pdf-password$/,'billing'],
   // Dokumente in der Akte enthalten oft Befunde und Verlauf: klinisch.
+  ['*',/^\/patients\/[^/]+\/prescriptions(?:\/[^/]+)?$/,'clinical'],
   ['*',/^\/patients\/[^/]+\/documents$/,'clinical'],
   ['*',/^\/documents\/[^/]+(?:\/preview)?$/,'clinical'],
   // Der Import legt Patienten an und schreibt Akten: nur die Praxisleitung.

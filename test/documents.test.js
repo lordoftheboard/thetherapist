@@ -45,6 +45,121 @@ function sqlite(){
   return new DatabaseSync(join(dir, file));
 }
 
+test('Verordnung mit Original speichern und einer Behandlung derselben Akte zuordnen', async () => {
+  const api = await login();
+  const patient = (await api.post('/api/records/patients', {name:'Patient mit Verordnung'})).data;
+  const other = (await api.post('/api/records/patients', {name:'Andere Akte'})).data;
+  const path = '/api/patients/' + patient.id + '/prescriptions';
+  const params = {name:'Verordnung.pdf',therapy:'physio',units:10,duration:60,houseVisit:true,date:'2026-01-03'};
+  assert.equal((await upload(api,path+query({...params,units:0}),pdf)).status,400);
+  const created = await upload(api,path+query(params),pdf);
+  assert.equal(created.status,201,JSON.stringify(created.data));
+  const entry = created.data;
+  const data = (await api.get('/api/data')).data;
+  const {created: timestamp,...stored}=data.prescriptions.find(item=>item.id===entry.id);
+  assert.ok(timestamp>0);
+  assert.deepEqual(stored,entry);
+  assert.equal((await api.get('/api/documents/'+entry.document)).status,200);
+
+  const treatment = {kind:'session',date:'2026-01-05',time:'09:00',duration:45,therapy:'physio',prescription:entry.id};
+  assert.equal((await api.post('/api/records/findings',{...treatment,patient:other.id})).status,400);
+  const saved = await api.post('/api/records/findings',{...treatment,patient:patient.id});
+  assert.equal(saved.status,200,JSON.stringify(saved.data));
+  assert.equal((await api.get('/api/data')).data.findings.find(item=>item.id===saved.data.id).prescription,entry.id);
+  assert.equal((await api.post('/api/records/findings',{...treatment,date:'2026-01-02',patient:patient.id})).status,400);
+  const editPath=path+'/'+entry.id;
+  assert.equal((await api.post(editPath+query({...params,date:'2026-01-06'}))).status,409);
+  const edited=await api.post(editPath+query({...params,name:'',units:12}));
+  assert.equal(edited.status,200);
+  assert.equal(edited.data.units,12);
+  assert.equal(edited.data.document,entry.document);
+  assert.equal((await api.post('/api/records/findings',{...saved.data,prescription:''})).status,200);
+  assert.equal((await api.get('/api/data')).data.findings.find(item=>item.id===saved.data.id).prescription,undefined);
+  assert.equal((await api.post('/api/records/findings',{...treatment,patient:patient.id})).status,200);
+  assert.equal((await api.delete(editPath)).status,200);
+  const remaining=(await api.get('/api/data')).data;
+  assert.ok(!remaining.prescriptions.some(item=>item.id===entry.id));
+  assert.ok(remaining.findings.filter(item=>item.patient===patient.id).every(item=>!item.prescription));
+  assert.equal((await api.get('/api/documents/'+entry.document)).status,200);
+});
+
+test('Ganze Verordnung berechnen und ausstellen mit verordneter Menge und tatsächlichen Behandlungstagen', async () => {
+  const api = await login();
+  const patient = (await api.post('/api/records/patients', {name:'Patient mit Verordnungsrechnung'})).data;
+  const path = '/api/patients/' + patient.id + '/prescriptions';
+  const services=[
+    {therapy:'physio',units:3,duration:30,houseVisit:false},
+    {therapy:'neuropsychology',units:2,duration:60,houseVisit:false}
+  ];
+  const params={name:'Verordnung.pdf',doctor:'Dr. Eva Muster',services:JSON.stringify(services),date:'2026-01-03'};
+  const created = await upload(api,path+query(params),pdf);
+  assert.equal(created.status,201,JSON.stringify(created.data));
+  const prescription = created.data.id;
+  const stored=(await api.get('/api/data')).data.prescriptions.find(item=>item.id===prescription);
+  assert.equal(stored.doctor,params.doctor);
+  assert.deepEqual(stored.services,services);
+  assert.equal((await api.post('/api/billing/rates',{therapy:'neuropsychology',duration:60,starts:'2026-01-01',amount:100})).status,200);
+  const sessionIds = [];
+  for(const date of ['2026-01-05','2026-01-07']){
+    const treatment=await api.post('/api/records/findings',{patient:patient.id,kind:'session',date,time:'09:00',duration:45,therapy:'physio',prescription});
+    assert.equal(treatment.status,200);
+    sessionIds.push(treatment.data.id);
+  }
+
+  const neuro=await api.post('/api/records/findings',{patient:patient.id,kind:'session',date:'2026-01-08',time:'09:00',duration:60,therapy:'physio',prescription,prescriptionService:'neuropsychology'});
+  assert.equal(neuro.status,200,JSON.stringify(neuro.data));
+  assert.equal(neuro.data.prescriptionService,'neuropsychology');
+  sessionIds.push(neuro.data.id);
+  const editPath=path+'/'+prescription;
+  assert.equal((await api.post(editPath+query({...params,name:'',services:JSON.stringify(services.slice(0,1))}))).status,409);
+
+  const details={patient:patient.id,prescription};
+  const quote=await api.post('/api/billing/quote',details);
+  assert.equal(quote.status,200,JSON.stringify(quote.data));
+  assert.equal(quote.data.totalCents,35000);
+  assert.deepEqual(quote.data.positions.map(item=>item.quantity),[3,2]);
+  assert.deepEqual(JSON.parse(quote.data.positions[1].treatmentDates),['2026-01-08']);
+  assert.equal(quote.data.positions[0].quantity,3);
+  assert.deepEqual(JSON.parse(quote.data.positions[0].treatmentDates),['2026-01-05','2026-01-07']);
+  const invoice={...details,date:'2026-01-07',title:'Physiotherapie',status:'Entwurf',sessionIds:[]};
+  const draft=await api.post('/api/records/invoices',invoice);
+  assert.equal(draft.status,200,JSON.stringify(draft.data));
+  assert.deepEqual(new Set(draft.data.sessionIds),new Set(sessionIds));
+  assert.equal((await api.post('/api/records/invoices',invoice)).status,422);
+  const issued=await api.post('/api/invoices/'+draft.data.id+'/issue');
+  assert.equal(issued.status,200,JSON.stringify(issued.data));
+  assert.equal(issued.data.amount,350);
+  const response=await api.get('/api/invoices/'+issued.data.id+'/pdf');
+  assert.equal(response.status,200);
+  const {getDocument}=await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task=getDocument({data:new Uint8Array(response.data),verbosity:0});
+  try{
+    const page=await (await task.promise).getPage(1);
+    const text=(await page.getTextContent()).items.map(item=>item.str).join(' ');
+    assert.match(text,/Verordnete Leistung/);
+    assert.match(text,/Neuropsychologische Behandlung/);
+    assert.match(text,/Behandlungen am 05\.01\.2026, 07\.01\.2026 und 08\.01\.2026/);
+    assert.match(text,/Überweisung vom 03\.01\.2026 · Dr\. Eva Muster/);
+  }finally{await task.destroy();}
+  const report=await api.get('/api/billing/unbilled');
+  assert.ok(!report.data.rows.some(row=>row.id===patient.id));
+  assert.equal((await api.post('/api/invoices/'+issued.data.id+'/credit')).status,200);
+  const actualDraft=await api.post('/api/records/invoices',{...invoice,prescription:'',sessionIds:sessionIds.slice(0,2)});
+  assert.equal(actualDraft.status,200);
+  const actual=await api.post('/api/invoices/'+actualDraft.data.id+'/issue');
+  assert.equal(actual.status,200);
+  const actualPdf=await api.get('/api/invoices/'+actual.data.id+'/pdf');
+  const actualTask=getDocument({data:new Uint8Array(actualPdf.data),verbosity:0});
+  try{
+    const page=await (await actualTask.promise).getPage(1);
+    const text=(await page.getTextContent()).items.map(item=>item.str).join(' ');
+    assert.equal((text.match(/Überweisung vom 03\.01\.2026 · Dr\. Eva Muster/g)||[]).length,1);
+    assert.doesNotMatch(text,/Verordnete Leistung/);
+  }finally{await actualTask.destroy();}
+  assert.equal((await api.post('/api/invoices/'+actual.data.id+'/cancel')).status,200);
+  assert.equal((await api.post('/api/records/invoices',invoice)).status,200);
+});
+
 test('Ordnernamen: Vorname Nachname und andere Schreibweisen', () => {
   const name = folder => parseFolderName(folder).name;
   assert.equal(name('Anna Huber'), 'Anna Huber');

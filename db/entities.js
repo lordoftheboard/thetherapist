@@ -37,7 +37,7 @@ export const entities={
     fields:[
       ['patient','patient','text'],['kind','kind','text'],['title','title','text'],['date','date','text'],
       ['time','time','text'],['duration','duration','int'],['therapy','therapy','text'],['houseVisit','house_visit','bool'],
-      ['planned','planned','bool'],['freeOfCharge','free_of_charge','bool'],['notes','notes','text'],['created','created','int']
+      ['planned','planned','bool'],['prescription','prescription','text'],['prescriptionService','prescription_service','text'],['freeOfCharge','free_of_charge','bool'],['notes','notes','text'],['created','created','int']
     ]
   },
   invoices:{
@@ -45,7 +45,7 @@ export const entities={
     fields:[
       ['patient','patient','text'],['title','title','text'],['date','date','text'],['amount','amount_cents','cents'],
       ['status','status','text'],['number','number','text'],['positionMode','position_mode','text'],
-      ['creditFor','credit_for','text'],['referenceNumber','reference_number','text'],['cancelledOn','cancelled_on','text']
+      ['creditFor','credit_for','text'],['referenceNumber','reference_number','text'],['cancelledOn','cancelled_on','text'],['prescription','prescription','text']
     ],
     // Als eigene Tabellen gespeichert, siehe records.js.
     children:['sessionIds','positions']
@@ -54,7 +54,7 @@ export const entities={
 
 export const positionFields=[
   ['sessionId','session','text'],['date','date','text'],['duration','duration','int'],['therapy','therapy','text'],
-  ['priceCents','price_cents','int'],['houseCents','house_cents','int']
+  ['priceCents','price_cents','int'],['houseCents','house_cents','int'],['quantity','quantity','int'],['treatmentDates','treatment_dates','text']
 ];
 
 function toColumn(kind,value){

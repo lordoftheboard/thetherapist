@@ -22,7 +22,7 @@ function sendFile(api,path,file,params){
   return api(path+'?'+query,'POST',new Blob([file],{type:'application/octet-stream'}));
 }
 
-export function PatientDocuments({api,patientId,Dialog}){
+export function PatientDocuments({api,patientId,Dialog,onRemoved}){
   const [documents,setDocuments]=useState(null), [busy,setBusy]=useState(false), [error,setError]=useState(''), [confirm,setConfirm]=useState(null);
   const [viewing,setViewing]=useState(null);
   const load=()=>api('patients/'+encodeURIComponent(patientId)+'/documents').then(setDocuments).catch(cause=>setError(cause.message));
@@ -45,7 +45,7 @@ export function PatientDocuments({api,patientId,Dialog}){
   }
   async function remove(id){
     setBusy(true);setError('');
-    try{await api('documents/'+encodeURIComponent(id),'DELETE');setConfirm(null);await load();}
+    try{await api('documents/'+encodeURIComponent(id),'DELETE');setConfirm(null);await load();await onRemoved?.();}
     catch(cause){setError(cause.message);}
     finally{setBusy(false);}
   }

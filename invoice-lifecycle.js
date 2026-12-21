@@ -1,5 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {isDraftInvoice,isIssuedInvoice,invoicedSessionIds,isBillableSession} from './invoice-units.js';
+import {prescriptionReferences} from './prescriptions.js';
+import {pricePrescription,PrescriptionBillingError} from './prescription-billing.js';
 import {priceSessions,TariffError} from './tariffs.js';
 import {invoicePresentation} from './invoice-pdf.js';
 import {nextInvoiceNumber as nextNumber,invoiceDocuments} from './db/billing.js';
@@ -7,6 +9,12 @@ import {nextInvoiceNumber as nextNumber,invoiceDocuments} from './db/billing.js'
 function snapshot(db,invoice,patient,account,setting){
   const {name,street,postcode,city,country,number}=patient;
   const presentation={patient:{name,street,postcode,city,country,number},practice:account.name,settings:invoicePresentation(db,account,setting)};
+  if(invoice.creditFor){
+    const original=invoiceDocuments.get(db,invoice.creditFor);
+    presentation.prescriptions=original?.prescriptions||(original?.prescription?[original.prescription]:[]);
+  }else{
+    presentation.prescriptions=prescriptionReferences(db,invoice);
+  }
   invoiceDocuments.add(db,invoice.id,presentation);
 }
 
@@ -42,16 +50,22 @@ export function registerInvoiceLifecycle(app,{get,save,records,setting,today}){
       let result;
       if(action==='issue'){
         if(!isDraftInvoice(current))throw new InvoiceActionError('Diese Rechnung wurde bereits ausgestellt.');
-        const ids=current.sessionIds||[];
-        const assigned=invoicedSessionIds(invoices,current.patient,current.id);
-        const sessions=ids.map(session=>get(db,'findings',session));
-        if(sessions.some(session=>!isBillableSession(session,current.patient,date)))throw new InvoiceActionError('Mindestens eine ausgewählte Behandlung ist nicht mehr verfügbar.');
-        if(ids.some(session=>assigned.has(session)))throw new InvoiceActionError('Mindestens eine Behandlung wurde bereits verrechnet.');
-        const priced=ids.length?priceSessions(db,sessions):null;
+        let ids=current.sessionIds||[];
+        let priced;
+        if(current.prescription){
+          priced=pricePrescription(db,current,date);
+          ids=priced.sessionIds;
+        }else{
+          const assigned=invoicedSessionIds(invoices,current.patient,current.id);
+          const sessions=ids.map(session=>get(db,'findings',session));
+          if(sessions.some(session=>!isBillableSession(session,current.patient,date)))throw new InvoiceActionError('Mindestens eine ausgewählte Behandlung ist nicht mehr verfügbar.');
+          if(ids.some(session=>assigned.has(session)))throw new InvoiceActionError('Mindestens eine Behandlung wurde bereits verrechnet.');
+          priced=ids.length?priceSessions(db,sessions):null;
+        }
         const amount=priced?priced.totalCents/100:current.amount;
         if(!Number.isFinite(amount)||amount<=0||amount>1000000)throw new InvoiceActionError('Der Rechnungsbetrag ist ungültig.',422);
         if(!patient)throw new InvoiceActionError('Die Patientenakte ist nicht mehr verfügbar.');
-        result={...current,date,amount,status:'Offen',number:nextNumber(db,date)};
+        result={...current,date,amount,sessionIds:ids,status:'Offen',number:nextNumber(db,date)};
         if(priced)result.positions=priced.positions;
       }else{
         if(!isIssuedInvoice(current))throw new InvoiceActionError('Diese Aktion ist nur für ausgestellte, aktive Belege verfügbar.');
@@ -61,7 +75,8 @@ export function registerInvoiceLifecycle(app,{get,save,records,setting,today}){
           if(current.creditFor){
             const original=get(db,'invoices',current.creditFor);
             const billed=invoicedSessionIds(invoices,current.patient);
-            if(original?.sessionIds?.some(session=>billed.has(session))){
+            if(original?.sessionIds?.some(session=>billed.has(session))||
+              (original?.prescription&&invoices.some(invoice=>invoice.id!==original.id&&invoice.prescription===original.prescription&&isIssuedInvoice(invoice)&&!invoices.some(credit=>credit.creditFor===invoice.id&&isIssuedInvoice(credit))))){
               throw new InvoiceActionError('Die Gutschrift kann erst storniert werden, wenn die erneute Verrechnung dieser Behandlungen aufgehoben wurde.');
             }
           }
@@ -82,7 +97,7 @@ export function registerInvoiceLifecycle(app,{get,save,records,setting,today}){
       return res.json(result);
     }catch(error){
       db.exec('ROLLBACK');
-      if(error instanceof InvoiceActionError||error instanceof TariffError)return res.status(error.status||422).json({error:error.message});
+      if(error instanceof InvoiceActionError||error instanceof TariffError||error instanceof PrescriptionBillingError)return res.status(error.status||422).json({error:error.message});
       throw error;
     }
   });

@@ -18,11 +18,11 @@ export const tenantColumns={
   patients:{id:S,revision:S,name:X,email:X,phone:X,birth:X,sms:S,iban:X,street:X,postcode:X,city:X,country:X,
     email_consent_address:X,email_alternate:X,date:S,legacy:X,number:S},
   appointments:{id:S,revision:S,patient:S,date:S,time:S,duration:S,title:X,sms:S,notes:X,cancelled:S,house_visit:S,legacy:X},
-  findings:{id:S,revision:S,patient:S,kind:S,title:X,date:S,time:S,duration:S,therapy:X,house_visit:S,free_of_charge:S,planned:S,notes:X,created:S,legacy:X},
+  findings:{id:S,revision:S,patient:S,kind:S,title:X,date:S,time:S,duration:S,therapy:X,house_visit:S,free_of_charge:S,planned:S,prescription:S,prescription_service:X,notes:X,created:S,legacy:X},
   invoices:{id:S,revision:S,patient:S,title:X,date:S,amount_cents:S,status:S,number:S,position_mode:S,credit_for:S,
-    reference_number:S,cancelled_on:S,legacy:X},
+    reference_number:S,cancelled_on:S,prescription:S,legacy:X},
   invoice_sessions:{invoice:S,position:S,session:S},
-  invoice_positions:{invoice:S,position:S,session:S,date:S,duration:S,therapy:X,price_cents:S,house_cents:S},
+  invoice_positions:{invoice:S,position:S,session:S,date:S,duration:S,therapy:X,price_cents:S,house_cents:S,quantity:S,treatment_dates:X},
   invoice_sequences:{year:S,last:S},
   invoice_documents:{id:S,presentation:X},
 
@@ -69,6 +69,8 @@ export const tenantColumns={
   card_payments:{id:S,invoice:S,provider:S,external:S,details:S,cents:S,status:S,message:G,created:S,finished:S,user:S},
 
   // Dateien in der Patientenakte (z. B. aus dem Import von Patientenordnern).
+  prescriptions:{id:S,patient:S,document:S,date:S,doctor:X,therapy:X,units:X,duration:X,house_visit:X,created:S},
+  prescription_services:{prescription:S,position:S,therapy:X,units:X,duration:X,house_visit:X},
   patient_documents:{id:S,patient:S,name:X,mime:S,size:S,modified:S,created:S,import:S,sha256:X,bytes:X},
   imports:{id:S,created:S,user:S,user_name:G,undone:S},
   import_patients:{import:S,patient:S},
@@ -84,7 +86,7 @@ export const rowKeys={
   photos:['patient'],session_photos:['id'],anamnesis_scans:['photo'],
   secrets:['name'],inbox:['id'],patient_secrets:['patient'],questionnaire_responses:['id'],
   bank_bookings:['account','fingerprint','occurrence'],sent_mail:['id'],
-  patient_documents:['id'],imported_photos:['photo']
+  prescriptions:['id'],prescription_services:['prescription','position'],patient_documents:['id'],imported_photos:['photo']
 };
 
 export const registryColumns={

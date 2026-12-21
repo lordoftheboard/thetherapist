@@ -9,6 +9,9 @@ import {therapyTypes,defaultTherapyType,positionModes} from './tariff-types.js';
 import {isDraftInvoice,invoicedSessionIds,draftSessionIds,isBillableSession,sessionDurations,defaultSessionDuration,sessionStart} from './invoice-units.js';
 import {normalizeIban,validIban,registerBanking} from './banking.js';
 import {registerCardPayments,cardPaymentSummary} from './payments/routes.js';
+import {pricePrescription,PrescriptionBillingError} from './prescription-billing.js';
+import {prescriptionService} from './prescription-types.js';
+import {prescriptions} from './prescriptions.js';
 import {registerDocuments} from './documents.js';
 import {registerPublicQuestionnaires, registerPrivateQuestionnaires} from './questionnaires.js';
 import {openRegistry} from './db/registry.js';
@@ -437,8 +440,9 @@ app.get('/api/data',(req,res)=>{
   const smsStatus=shipments.statusByAppointment(req.db);
   data.patients=data.patients.map(p=>({...p,photo:photos.has(p.id)}));
   data.appointments=data.appointments.map(a=>({...a,smsStatus:smsStatus.get(a.id)}));
-  data.treatmentRates=can(req.user.role,'clinical')?rates.list(req.db).filter(rate=>Object.hasOwn(therapyTypes,rate.therapy))
+  data.treatmentRates=can(req.user.role,'clinical')?rates.list(req.db).filter(rate=>Object.hasOwn(therapyTypes,rate.therapy)&&sessionDurations.includes(rate.duration))
     .map(({therapy,duration,starts})=>({therapy,duration,starts})):[];
+  data.prescriptions=can(req.user.role,'clinical')?prescriptions.list(req.db):[];
   data.sessionPhotos=sessionPhotos.list(req.db);
   data.anamnesisScans=anamnesisScans.list(req.db);
   if(!can(req.user.role,'clinical')){
@@ -495,6 +499,23 @@ app.post('/api/records/:type',(req,res)=>{
       const therapy=req.body.therapy??old?.therapy??defaultTherapyType;
       if(!Object.hasOwn(therapyTypes,therapy))return res.status(400).json({error:'Bitte eine gültige Therapieart auswählen.'});
       record.therapy=therapy;
+      const prescription=req.body.prescription===undefined?old?.prescription:req.body.prescription;
+      if(prescription!=null&&prescription!==''){
+        const linked=typeof prescription==='string'&&prescriptions.get(req.db,prescription,record.patient);
+        if(!linked){
+          return res.status(400).json({error:'Bitte eine Verordnung aus derselben Patientenakte auswählen.'});
+        }
+        const selected=req.body.prescriptionService??(old?.prescription===prescription?old.prescriptionService:undefined);
+        const service=prescriptionService(linked.services,therapy,selected);
+        if(!service)return res.status(400).json({error:'Bitte eine gültige Verordnungsposition auswählen.'});
+        const unchanged=old?.prescription===prescription&&old.date===record.date&&
+          (!old.prescriptionService||old.prescriptionService===service.therapy);
+        if(!unchanged&&(!linked.date||record.date<linked.date)){
+          return res.status(400).json({error:'Die Behandlung muss am Verordnungsdatum oder danach liegen.'});
+        }
+        record.prescription=prescription;
+        record.prescriptionService=service.therapy;
+      }
       record.freeOfCharge=(req.body.freeOfCharge??old?.freeOfCharge)===true;
     }
     if(kind==='diagnosis'&&!record.notes) return res.status(400).json({error:'Bitte trage deine Dokumentation ein.'});
@@ -532,6 +553,17 @@ app.post('/api/records/:type',(req,res)=>{
         return res.status(409).json({error:'Ausgestellte Rechnungen können nicht bearbeitet werden.'});
       }
       const currentDate=berlin();
+      const prescription=req.body.prescription??current?.prescription;
+      if(prescription){
+        if(!can(req.user.role,'clinical')){req.db.exec('ROLLBACK');return res.sendStatus(403);}
+        if(typeof prescription!=='string')throw new PrescriptionBillingError('Ungültige Verordnung.');
+        const priced=pricePrescription(req.db,{id:record.id,patient:record.patient,prescription},currentDate);
+        if(priced.totalCents<=0||priced.totalCents>100000000)throw new TariffError('Der Rechnungsbetrag ist ungültig.');
+        Object.assign(record,{prescription,sessionIds:priced.sessionIds,positions:priced.positions,amount:priced.totalCents/100,positionMode:'grouped'});
+        save(req.db,type,record,{expectedRevision:revision});
+        req.db.exec('COMMIT');
+        return res.json(record);
+      }
       const sessions=sessionIds.map(id=>get(req.db,'findings',id));
       if(sessions.some(session=>!isBillableSession(session,record.patient,currentDate))){
         req.db.exec('ROLLBACK');
@@ -556,7 +588,7 @@ app.post('/api/records/:type',(req,res)=>{
       return res.json(record);
     }catch(error){
       req.db.exec('ROLLBACK');
-      if(error instanceof TariffError)return res.status(422).json({error:error.message});
+      if(error instanceof TariffError||error instanceof PrescriptionBillingError)return res.status(422).json({error:error.message});
       throw error;
     }
   }

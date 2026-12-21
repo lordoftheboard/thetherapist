@@ -242,6 +242,10 @@ export function reportsFor(db,records,withSource=false){
       }
       let paid=invoice.status==='Bezahlt'&&!invoice.creditedCents?invoice.cents:invoice.allocatedCents;
       invoice.settledSessionIds=[];
+      if(invoice.prescription){
+        if(paid>=invoice.cents)invoice.settledSessionIds.push(...(invoice.sessionIds||[]));
+        continue;
+      }
       for(const unit of invoice.positions||[]){
         const amount=unit.priceCents+unit.houseCents;
         if(amount<=0||paid<amount)break;
